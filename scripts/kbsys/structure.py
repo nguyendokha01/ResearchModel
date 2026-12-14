@@ -765,12 +765,23 @@ def _accepted(paper_id, kind):
     report = completion(paper_id)[kind]
     return report['technical_coverage'] if kind == 'protocol' else report['ready']
 
+def _profile_stop(paper_id, key):
+    """(counts file, key, revision) of one profile for workflow.ai_submit / ai_refusal."""
+    folder = db.paper_dir(paper_id)
+    return folder / workflow.AI_SUBMITS, key, workflow.fingerprint([folder / 'sentences.jsonl'])
+
 def _gated(paper_id, key, final, redo, run):
     """workflow.ai_submit for one paper: refused (workflow.Refused, no write) once accepted or past the fix limit."""
-    folder = db.paper_dir(paper_id)
     with workflow.writer_lock():
-        return workflow.ai_submit(folder / workflow.AI_SUBMITS, key, workflow.fingerprint([folder / 'sentences.jsonl']),
-                                  final(), redo, run)
+        return workflow.ai_submit(*_profile_stop(paper_id, key), final(), redo, run)
+
+_PENDING_PROFILE = {'introduction_wh': ('section_profile', 'wh'), 'protocols': ('protocol_profile', 'protocol')}
+
+def open_profiles(paper_id):
+    """The `completion` pending profiles a submit still takes (HT.a1): the stops submit_profile / submit_protocol ask
+    (accepted_final, fix_limit) leave the rest out; those are exceptions, not AI work."""
+    return [name for name in completion(paper_id)['pending'] if not workflow.ai_refusal(
+        *_profile_stop(paper_id, _PENDING_PROFILE[name][0]), _accepted(paper_id, _PENDING_PROFILE[name][1]))]
 
 def _chunk_stop(paper_id, task_id, chunk_id, kind):
     """(counts file, key, revision, accepted) of one structured chunk for workflow.ai_submit / ai_refusal; the limit is

@@ -71,6 +71,10 @@ def list_tasks(con, vault, kind=None, limit=50):
         raise ValueError(f"unknown kind {kind!r}: use synthesis, enrichment or crosscheck")
     kinds = [kind] if kind else ["enrichment", "crosscheck"]  # synthesis scans the whole registry (minutes): asked by kind only
     out = {}
+
+    def takes(task_kind, task_id):  # the fix_limit stop submit_task asks (HT.a1); prompts are built only at the limit
+        return not workflow.ai_refusal(config.STORE / workflow.AI_SUBMITS, f"{task_kind}:{vault}:{task_id}", lambda:
+                                       workflow.fingerprint([], get_task(con, task_kind, task_id, vault)["prompts"]), False)
     if "synthesis" in kinds:
         registry = concepts.load_registry(con)
         rows = []
@@ -82,7 +86,7 @@ def list_tasks(con, vault, kind=None, limit=50):
             if not links or not eligible:
                 continue
             state, _ = _note_state(vault, record)
-            if not state or state.get("status") in ("pending", "stale"):
+            if (not state or state.get("status") in ("pending", "stale")) and takes("synthesis", record["concept_id"]):
                 rows.append({"id": record["concept_id"], "name": record["name"], "eligible_units": len(eligible),
                              "note_status": (state or {}).get("status", "missing")})
         out["synthesis"] = rows[:limit]
@@ -92,7 +96,7 @@ def list_tasks(con, vault, kind=None, limit=50):
         rows = []
         for pid in paper_ids:
             n = relations.enrich(con, pid, dry_run=True)["eligible"]
-            if n:
+            if n and takes("enrichment", pid):
                 rows.append({"id": pid, "eligible_units": n})
         out["enrichment"] = rows[:limit]
     if "crosscheck" in kinds:
@@ -101,7 +105,7 @@ def list_tasks(con, vault, kind=None, limit=50):
             units = list(db.read_jsonl(db.paper_dir(pid) / "evidence.jsonl"))
             done = crosscheck.results_for(pid, units)
             n = sum(1 for u in units if u.get("unit_type") in crosscheck.ELIGIBLE and u["unit_id"] not in done)
-            if n:
+            if n and takes("crosscheck", pid):
                 rows.append({"id": pid, "units_without_current_V13": n,
                              "verifier_so_far": crosscheck._load_report(pid).get("model")})
         out["crosscheck"] = rows[:limit]

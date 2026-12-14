@@ -126,7 +126,7 @@ MCP equivalents are listed in `docs/CONTRACTS.md` section 10. Build in small ste
 
 ```
 kb.py steps --status [--full]                         # durable stage status: one short row per checkpoint; --full = whole files (result, fingerprints)
-kb.py steps <ingest|quality|structure|analyze|connect|vectors|notes> --vault V [--limit N] [--structured-ai] [--max-chunks N]
+kb.py steps <ingest|quality|structure|analyze|connect|vectors|notes> --vault V [--limit N] [--paper P [--structured-ai]] [--max-chunks N]
 kb.py ai-check [--call]                              # provider + ready per AI task, key only present/missing; --call sends one tiny prompt to each ready provider
 kb.py ai-bench [--provider P] [--model M] [--out FILE] --ai  # score an AI on 2 synthetic papers + 2 questions (OD-13) in a temp store; without --ai it only says what it would do
 kb.py init [--vault NAME --topic TEXT]                # first run, safe to repeat: folders, database, optional vault, AI summary, next steps

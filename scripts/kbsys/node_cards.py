@@ -579,11 +579,14 @@ def _check_statement(path: str, statement: Mapping[str, Any], source_map: Mappin
                         *(payload.get("node", {}).get("aliases") or [])]
     items = []
     for row in cited:
+        # A2: the ref numbers of a citation marker are cited numbers ("^146,147" alone reads as 146147); as number
+        # terms, not cited_refs, which would also turn on A4 for cards
+        ref_numbers = [n for marker in row.get("citations") or () for n in re.findall(r"\d+", str(marker))]
         items.append({"paper_id": row["paper_id"], "text": row.get("text", ""), "kind": "sentence",
                       "unit_type": "background", "hedging": "hedged" if row.get("hedges") else None,
                       "review_paper": papers.get(row["paper_id"], {}).get("evidence_type") == "review",
                       "cited_refs": row.get("cited_refs") or [],
-                      "identifier_terms": identifier_terms})
+                      "identifier_terms": identifier_terms + ref_numbers})
     checked = answer.check_sentence({"text": text, "evidence": list(range(1, len(items) + 1))}, items, papers,
                                     text_markers=False, scope="card")  # "[95,96]" is a literature reference, not an item marker
     for code in checked.get("problems") or ():
@@ -869,8 +872,10 @@ def _validate(reply: Mapping[str, Any], payload: Mapping[str, Any]) -> Tuple[Dic
     finally:
         con.close()
     # Keep the machine-owned quote map separate from analyst text.
+    # citations: the markers A2 reads as cited ref numbers, so conform NC-01/NC-02 replay the check as submit ran it
     quotes = {sid: {"sentence_id": sid, "paper_id": row["paper_id"], "section": row.get("section"),
-                    "page": row.get("page"), "text": row.get("text", "")}
+                    "page": row.get("page"), "text": row.get("text", ""),
+                    **({"citations": row["citations"]} if row.get("citations") else {})}
               for sid, row in source_map.items()}
     card = {"schema_version": VERSION, "concept_id": payload["node"]["concept_id"], "name": payload["node"]["name"],
             "aliases": payload["node"].get("aliases", []), "node_type": candidate, "fields": fields,
@@ -1175,7 +1180,8 @@ def run_pending(con, vault, limit=None, provider=None, model=None, reasoning=Non
 
 
 def pending(con, vault: str, paper_id: str | None = None) -> List[Dict[str, Any]]:
-    """Return vault-linked nodes lacking a current accepted card, by evidence then papers.
+    """Return vault-linked nodes whose card a submit still takes (none accepted or a stale one; below FIX_LIMIT fails),
+    by evidence then papers.
 
     `paper_id`: only the missing cards of nodes that paper brings into the vault (below the ND-05 threshold
     without it); refreshes and nodes shown before it are older papers' cards (U7, frozen by NP L4)."""
@@ -1210,12 +1216,16 @@ def _pending(con, vault: str, paper_id: str | None = None) -> List[Dict[str, Any
         currency = "missing"
         if state and state.get("status") == "accepted":
             _, currency, _ = _current_card_state(vault, concept_id, request_cache)
-        if currency == "current" or (paper_id is not None and currency != "missing"):
+        # the stops submit and run ask (HT.a1): an accepted card that is not stale (_final), FIX_LIMIT fails (_fails)
+        if currency in ("current", "current_with_new_evidence") or (paper_id is not None and currency != "missing"):
+            continue
+        if state and int(state.get("failed_submits") or 0) >= FIX_LIMIT and \
+                _fails(state, _source_revision(record, vault, paper_ids, units, links)) >= FIX_LIMIT:
             continue
         rows.append({"concept_id": concept_id, "name": record["name"], "type": record.get("type"),
                      "candidate_type": _candidate_type(record), "evidence_count": len(units),
                      "paper_count": len({row["paper_id"] for row in links}), "card_currency": currency})
-    priority = {"stale": 0, "missing": 1, "current_with_new_evidence": 2}
+    priority = {"stale": 0, "missing": 1}
     return sorted(rows, key=lambda row: (priority.get(row["card_currency"], 1),
                                          -row["evidence_count"], -row["paper_count"],
                                          row["name"].casefold(), row["concept_id"]))

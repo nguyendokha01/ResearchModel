@@ -507,8 +507,9 @@ def call_tool(con, cfg, name, args):
         rows = []
         for r in con.execute(q, values):
             state = evidence.status(r["paper_id"])
-            profiles = structure.completion(r['paper_id'])
-            needs_profiles = (cfg.get('analysis') or {}).get('require_structured_profiles') and not profiles['complete']
+            profiles = structure.completion(r['paper_id'])  # a profile its submit refuses is no work (HT.a1, HT.a6)
+            profiles['pending'] = structure.open_profiles(r['paper_id']) if profiles['pending'] else []
+            needs_profiles = (cfg.get('analysis') or {}).get('require_structured_profiles') and profiles['pending']
             # a review paper is final like a done one (evidence.submit refuses it: fix_limit); only its profiles can wait
             if (state.get('status') or r['analysis_status']) not in ('done', 'review') or needs_profiles:
                 rows.append({**dict(r), "attempt": state.get("attempt", 0), "state": state.get("status"), "structured_profiles": profiles})
@@ -690,11 +691,12 @@ def handle(con, cfg, message):
 def _with_profiles(paper_id, result):
     """An evidence result plus the paper's profile state: "done" evidence with a profile still waiting says so."""
     profiles = structure.completion(paper_id)
-    if result.get('status') == 'done' and not profiles['complete']:
+    left = structure.open_profiles(paper_id) if result.get('status') == 'done' and not profiles['complete'] else []
+    if left:  # a profile its submit refuses (accepted_final, fix_limit) is an exception, not work (HT.a1 stop)
         todo = {'introduction_wh': 'get_section_profile -> submit_section_profile',
                 'protocols': 'get_protocol_profile -> submit_protocol_profile'}
         result['next_step'] = ('Evidence stored. Not finished: this paper still needs '
-                               + '; '.join(todo[p] for p in profiles['pending']) + '.')
+                               + '; '.join(todo[p] for p in left) + '.')
     return {**result, 'structured_profiles': profiles,
             'demo3_complete': result.get('status') == 'done' and profiles['complete']}
 

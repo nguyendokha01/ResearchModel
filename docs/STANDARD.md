@@ -281,7 +281,7 @@ Searchable full text is preserved whenever extraction is possible: no passage is
 
 ### CH-13 (fail) enforced by `conform_chunk.printed_labels_have_objects`
 
-Every Figure or Table label printed at the start of a line of the main PDF is a caption whose figure or table record exists; running text citing a supplementary item (the line before ends with Supplementary or Supplemental, or a panel letter follows the number) is no caption.
+Every Figure or Table label printed at the start of a line of the main PDF is a caption whose figure or table record exists; running text citing a supplementary item (the line before ends with Supplementary or Supplemental, or a panel letter or a closing bracket follows the number) is no caption.
 
 - PASS: 0 printed caption labels without a record (SX.2: 25 of 25 papers; the 4 labels first counted in SX.1 were supplementary mentions).
 - FAIL: A printed Figure/Table caption label has no figure or table record; quality.inspect blocker caption_without_object (steps quality waits).

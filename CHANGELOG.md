@@ -2,6 +2,30 @@
 
 Số phiên bản: lớn.nhỏ.sửa. Bản mới nhất ở trên.
 
+## 3.1.0 (2026-12-15)
+
+Bản sửa lỗi đã ghi. Không có tính năng mới.
+
+Việc chờ của AI
+- Danh sách việc chờ không còn hiện mục mà lần nộp sẽ bị từ chối (đã được nhận, hoặc đã hết lượt sửa).
+- Bài đã xong không còn được giao việc AI mới. Lệnh `--structured-ai` phải nêu mã bài.
+- Khi một bài chỉ còn hồ sơ đã bị từ chối, lời nhắn nói rõ điều đó. Muốn làm lại thì bạn dùng `--redo`.
+
+Bộ kiểm tra
+- Bộ kiểm đọc đúng hơn ở ba chỗ: cặp số tham khảo in nhỏ phía trên (như ^145,148), câu rào ("did not show significant differences", "implicated,"), chữ chỉ lượng viết thường (như "day-7").
+- Cổng kiểm trích xuất CH-12/CH-13 không còn dừng nhầm bài mới.
+
+An toàn
+- Lớp bảo vệ chặn thêm nhiều cách xóa hay đổi tên file trong thư mục cấm.
+
+Quyết định
+- Đã ghi 6 quyết định của bạn (2026-12-15) về các mục còn mở.
+
+Còn lại, đã biết
+- Các ngoại lệ (c) của bước HT trong kế hoạch NP: giữ nguyên, có lý do ghi kèm.
+- Các mục (b) để sau bản 3.1.0 (bộ kiểm câu trả lời BS, khóa và bí danh registry).
+- 13 ghi chú vault còn lộ mã máy (mã câu S, mã đơn vị E) ngoài khối Source IDs. Cần dựng lại vault; việc này do bạn quyết.
+
 ## 3.0.0 (2026-12-14)
 
 Bài báo mới vào vault

@@ -699,7 +699,8 @@ def _card_problems(store, vault, name, stored):
         fields = card.get("fields") if isinstance(card.get("fields"), dict) else {}
         quotes = card.get("quotes") if isinstance(card.get("quotes"), dict) else {}
         source_map = {sid: {"id": sid, "sentence_id": sid, "paper_id": q.get("paper_id") or sid.split(":")[0], "text": q.get("text", ""),
-                            "hedges": structure.uncertainty(q.get("text", ""))} for sid, q in quotes.items() if isinstance(q, dict)}
+                            "hedges": structure.uncertainty(q.get("text", "")), "citations": q.get("citations") or []}
+                      for sid, q in quotes.items() if isinstance(q, dict)}
         with _at(store.root):
             payload = {"node": {"name": card.get("name"), "aliases": card.get("aliases") or [], "candidate_type": card.get("node_type")},
                        "papers": [node_cards._paper_info(p) for p in sorted({r["paper_id"] for r in source_map.values()})], "schema": schema}

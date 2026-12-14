@@ -813,7 +813,8 @@ def cmd_demo3(args, cfg, con):
     vault = getattr(args, 'vault', None) or config.default_vault(cfg)
     if args.command == 'steps':
         _out_json(workflow.status(args.full) if args.status else pipeline.run(con, cfg, vault, args.step, limit=args.limit,
-                                                                   structured_ai=args.structured_ai, structured_max_chunks=args.max_chunks))
+                                                                   structured_ai=args.structured_ai, structured_max_chunks=args.max_chunks,
+                                                                   paper_id=args.paper))
     elif args.command == 'run-all':
         report = pipeline.run_all(con, cfg, vault, ai=args.ai, until=args.until)
         _out_json(report)
@@ -868,8 +869,9 @@ def main():
     p.add_argument('--limit', type=int)
     p.add_argument('--status', action='store_true')
     p.add_argument('--full', action='store_true', help='with --status: whole checkpoint files (result, fingerprints), not the summary rows')
-    p.add_argument('--structured-ai', action='store_true', help='explicitly run bounded structured input AI before evidence')
+    p.add_argument('--structured-ai', action='store_true', help='explicitly run bounded structured input AI before evidence (needs --paper)')
     p.add_argument('--max-chunks', type=int, default=1)
+    p.add_argument('--paper', help='one paper_id of the vault (quality/structure/analyze); required with --structured-ai')
     p.set_defaults(func=cmd_demo3)
     p = sub.add_parser('run-all', help='G6: snapshot (runtime/research-workspace, one copy per run), then every stage in order (ingest takes sources/inbox; analyze only with --ai); reports Mine/ changes')
     p.add_argument('--vault')

@@ -354,10 +354,12 @@ code, severity, message}], flags[], coverage_missing[], normalized_terms[], next
 submission). `done`: no errors and nothing missing. `needs_fix`: errors or missing coverage, attempts left. `review`: attempts
 used up (`analysis.max_attempts`, default 3). `refused` (nothing written; `errors[0].code` `accepted_final` for a done paper,
 `fix_limit` for a review one; researcher 2026-12-14): a done or review analysis is final for every AI route (MCP, `finish`,
-runner) unless stale (a V14 source-drift flag in `analysis_state.json` after a re-extraction, like a stale node card); only CLI
+runner; the draft tools `add_units`/`skip_sentences`/`remove_units` return the same refusal and write no draft, HT.a2)
+unless stale (a V14 source-drift flag in `analysis_state.json` after a re-extraction, like a stale node card); only CLI
 `submit-analysis --redo` (researcher) replaces it, then the attempts restart at 1; `recheck-analysis` that leaves it
-`needs_fix` (attempt 0) is the non-AI way back. MCP `list_pending_papers` lists neither a done nor a review paper (unless
-its profiles wait).
+`needs_fix` (attempt 0) is the non-AI way back. MCP `list_pending_papers` lists neither a done nor a review paper (even
+a V14-stale done one: redo is the researcher's `--redo`), unless a profile waits that its submit still takes
+(`structure.open_profiles`, §AI submit stops).
 - Only V10 errors block storing; otherwise accepted units replace the stored ones (old `analysis.json`/`evidence.jsonl` go to
   `analysis_history/`).
 - `evidence.jsonl` line = submitted fields (terms normalised) plus `unit_id`, `seq`, `quote` (copied by code: sentence texts in
@@ -517,7 +519,7 @@ Per-sentence checks (struck sentences stay visible, crossed out, with reason):
 | Code | Rule | Effect |
 |---|---|---|
 | A1 | cites at least one existing item (answers: `[#n]` markers or int `evidence`; bool/float/Infinity values strike; node cards: the supplied `sentence_ids`, a bracketed `[95,96]` in a statement is a literature reference and is ignored) | struck |
-| A2 | every number occurs in the cited verbatim text (source text only, never stored AI statements) or is a cited year/ref number, and it comes from a cited item that holds the digit-bearing name (`H4K12ac`, `sip150`, also a digit-led one such as `5mC`, `5hmC`, `6mA`, which A10 does not use) the sentence uses (no cited item holds one: any cited item); `Figure 6` / `Fig. 2B` / `Table S1` / `Bảng 2` / `Hình 3B` (capital B/H only: `điển hình 3` keeps its number) labels and `[#n]` / literature `[n]` markers are not numbers | struck |
+| A2 | every number occurs in the cited verbatim text (source text only, never stored AI statements) or is a cited year/ref number (a node card: a number of the cited sentence's citation marker, `^146,147` = 146 and 147), and it comes from a cited item that holds the digit-bearing name (`H4K12ac`, `sip150`, also a digit-led one such as `5mC`, `5hmC`, `6mA`, which A10 does not use) the sentence uses (no cited item holds one: any cited item); `Figure 6` / `Fig. 2B` / `Table S1` / `Bảng 2` / `Hình 3B` (capital B/H only: `điển hình 3` keeps its number) labels and `[#n]` / literature `[n]` markers are not numbers | struck |
 | A3 | all cited items hedged but the sentence is definitive or causal; or definitive words no source states (hyphenated compounds such as `laser-induced` are not definitive words) | struck |
 | A4 | all cited items are second-hand and the sentence has no attribution | struck |
 | A5 | all cited items are review papers and the sentence does not say so | warning |
@@ -641,7 +643,8 @@ the revision; replies must echo it; a stale reply is refused; the previous file 
   `analysis_usage.jsonl`; replays make no call and no fake usage row.
 - Completion: with `analysis.require_structured_profiles: true` (default) `analyze` is `done` only when evidence is `done`, WH has
   all five fields and protocol is `done`, all on the current source fingerprint. `finish_analysis`, MCP `submit_analysis` and `kb.py submit-analysis` return
-  `structured_profiles` and `demo3_complete` (`mcp_server._with_profiles`; `next_step` names a profile still waiting).
+  `structured_profiles` and `demo3_complete` (`mcp_server._with_profiles`; `next_step` names a profile still waiting that
+  its submit still takes, `structure.open_profiles`).
 
 ## 6. Concepts, relations, graph, discovery, imports
 
@@ -771,7 +774,9 @@ the revision; replies must echo it; a stale reply is refused; the previous file 
 ## 7. Workflow, cache and locks
 
 - Seven stages (`pipeline.STEPS`): `ingest, quality, structure, analyze, connect, vectors, notes`. `kb.py steps <stage>
-  --vault V [--limit N] [--structured-ai] [--max-chunks N]`, `steps --status [--full]`, Library UI. One paper and one writer at a
+  --vault V [--limit N] [--paper P] [--structured-ai] [--max-chunks N]`, `steps --status [--full]`, Library UI; `--paper`
+  runs a per-paper stage for one paper of the vault and `--structured-ai` (profile AI) is refused without it, before any
+  AI call (HT.a2). One paper and one writer at a
   time. `analyze` in `mcp_agent` mode returns `waiting` (the connected agent must call the analysis tools); it is never
   recorded as done by waiting.
 - `kb.py ai-check [--call]` (`answer.ai_check`, G6 U2; read-only): JSON rows `{task, provider, ready, message, key: present|missing|not needed[, call: {ok, reply|error}]}` for each task in `answer.AI_TASKS` through `answer.provider_status`; the key value is never printed (any secret in a message or error is replaced by `***`). Without `--call` nothing leaves the machine; with it one prompt (`Reply with the JSON {"ok": true}.`, JSON so json_mode providers accept it) goes through `answer._chat` to each ready provider+model once. `key: missing` only for `answer.KEY_NEEDED`; any 4+ character piece of a key in a message or error is masked too.
@@ -811,6 +816,11 @@ the revision; replies must echo it; a stale reply is refused; the previous file 
   `submit-protocol-profile`, `structured-submit`); MCP tools never take it. `figure-reading run` / `run-pending` and `structured-run` ask
   `workflow.ai_refusal` before any paid call and return `status: refused`; default `--max-attempts` 2. An accepted chunk or a
   published task replays without the stop; `submit_overview` is reached only through `submit_structured`.
+  The pending lists ask the same stops and leave out an item its submit refuses (HT.a1): `figure_reading.pending`
+  (`list_pending_figures`), `agent_tasks.list_tasks` (`list_ai_tasks`), `structure.open_profiles` (MCP
+  `list_pending_papers` and its rows' `structured_profiles.pending`; the `analyze` stage's `profiles.pending` and message,
+  the stage still `waiting` while a profile is missing, HT.a6) and `node_cards.pending` (no accepted card that is not stale, so no `current_with_new_evidence`
+  row; below `FIX_LIMIT` fails). `ai_refusal` takes `revision` as a value or a callable, called only for a key at the limit.
 - Locks: `workflow.writer_lock(name='library', timeout=0)` uses `O_EXCL` files in `knowledge_store/locks/` with
   `{pid, token, name, created}`. Locks never expire or get stolen. After a crash check the PID before removing one
   (never remove a live lock). Read-only CLI commands skip the lock. A busy lock yields `WriterBusy`; AI runners mark the
@@ -944,7 +954,9 @@ up its `data.json`; VN-09 fails when the flag is off. Link colours: `conflicts_w
   to `knowledge_store/removed/result_notes_<stamp>/`; if the researcher wrote text it stays with `retired: true,
   type: conflict_history, status: withdrawn, has_conflict: false`).
 - Node cards (`knowledge_store/node_cards/<vault>/<safe-concept-id>.json`, schema `config/node_card_schema.yaml`): `schema_version,
-  status (accepted|needs_fix), analyst, created_at, card, problems, quote map`. Types: substance, technique, protocol, organism,
+  status (accepted|needs_fix), analyst, created_at, card, problems, quote map` (quote `{sentence_id, paper_id, section, page,
+  text}` plus, from 3.1.0, the sentence's `citations` marker strings: A2's cited ref numbers, so the conform NC-01/NC-02
+  replay judges a stored card as `submit` did; older cards have none). Types: substance, technique, protocol, organism,
   cell_type, concept, topic. Statement `{text, sentence_ids, attribution (primary|review|author_hypothesis|cited_study), hedge
   (none|hedged)}`; unsupported fields `{status: not_found_in_vault}`; related nodes `resolved|unresolved`. Served while every cited quote still
   equals the live sentence (text, section, page); the task `source_revision` only guards new submissions. `submit` (CLI, MCP, `run`) refuses without a write, `{ok: false, status: refused, problems: [{code}]}`: `accepted_card_final` = a different card for a node whose accepted card is not stale (the same card again returns ok), `fix_limit` = after `node_cards.FIX_LIMIT = 2` failed submits on the same `source_revision` (stored as `failed_submits`, `failed_revision`); a failed submit never replaces an accepted card, even a stale one; only CLI `node-card submit --redo` (researcher) passes both; `run`/`run-pending` default `--max-attempts` 2 and stop at a refusal. `submit` also stores `paper_ids` and `unit_ids` = the node's FULL evidence inventory at submit (not only the capped task's units); `current_with_new_evidence` = a paper or unit outside that inventory (a card without `unit_ids` only checks papers). A node task also includes sentences of the paper's accepted units whose statement names the node (abbreviation-only sentences, e.g. `E2` for Estradiol) and, for a paper reached only through a descendant node, that paper's sentences naming the descendants. `pending` runs inside `structure.stamp_scope()` (one hash/parse per paper file). Task cap `node_cards.MAX_SENTENCES = 500` (`--include-sentence-id` requests a trimmed one; `submit` rebuilds the task with the same includes: its own `--include-sentence-id`/MCP `include_sentence_ids` plus the reply's `include_sentence_ids`; ineligible IDs stay `unknown_sentence_id`). Task (NP.2): `sentences` once (no `source_sentences` copy), each row `{id, paper_id,
@@ -986,7 +998,7 @@ fields except `related`, and an enum value is `{value, sentence_ids}`; `reply_sc
   inconsistent|not_checkable}`, `summary` with `panel_refs`; `{"crop_wrong": true, "note"}` records a crop that does not show the object (no panels; not a queue item, RQ-02: the secretary re-cuts it; a rebuilt crop makes it stale). Stored with analyst, crop hash, source
   revision, `cited_text_sha256`, `red_warning_candidate`; `load` is `current|stale` (crop hash or cited-text digest changed). A reading never replaces captions, text evidence or crops; numbers
   are never inferred from pixels: a number of a consistency note or of the `summary` text must occur in a shown sentence or a panel (the summary also a printed significance mark or its legend; `Invented number in
-  caption_consistency note` / `in summary`); labels (Figure 1, SSEA-3, Tuj-1) and digits inside names (`figure_reading._NAME_NUMBER`) are not numbers (except after Day, Week, Group, Dose, Sample, Well and similar words: "Day-3" is a quantity). Queue = figures and tables (formulas with `--include-formulas`), main Results first. `figure_reading.readings(paper_id)` lists the stored readings; `unit_warnings` is the one definition of the sentences an evidence unit must not cite without an `FG` flag (used by `evidence.PaperContext`/`validate` and conform EV-20).
+  caption_consistency note` / `in summary`); labels (Figure 1, SSEA-3, Tuj-1) and digits inside names (`figure_reading._NAME_NUMBER`) are not numbers (except after Day, Week, Group, Dose, Sample, Well and similar words, capitalised or lower case: "Day-3", "day-7" are quantities; all caps `LINE-1` is a name). Queue = figures and tables (formulas with `--include-formulas`), main Results first. `figure_reading.readings(paper_id)` lists the stored readings; `unit_warnings` is the one definition of the sentences an evidence unit must not cite without an `FG` flag (used by `evidence.PaperContext`/`validate` and conform EV-20).
 - Image audit (`kb.py image-audit [--vault V] [--out FILE]`, `image_audit.py`; read-only, exit 0; decision 2026-10-18, VN-06 helpers `Files`/`links`/`_sha`):
   one row per image file of a vault (not under `.obsidian`), `--out` = `{"version": 1, "rows": [row]}` with row `{vault, path, sha256, bytes, class,
   paper_id, part, part_crop_status, referenced_by (max 3 note paths), cause, twin, identical_unaddressed (max 3), node_to_recheck, action}`.

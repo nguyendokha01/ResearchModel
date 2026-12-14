@@ -228,6 +228,24 @@ class Pages(unittest.TestCase):
                       sentences=[sent(1, "Survival was high.")])
         self.assertEqual(found("CH-12", paper), [])
 
+    def test_a_line_that_is_only_part_of_a_left_out_line_still_counts(self):
+        """HT.a4: `left_out` lines are matched whole, not as a substring."""
+        page = {"page": 1, "text": "Journal of Cell Biology 2018\nCell Biology\nCells were frozen.",
+                "left_out": [{"text": "Journal of Cell Biology 2018", "why": "furniture"}]}
+        paper = Paper("p", pages=[page], passages=[cases.passage(1, "Cells were frozen.")],
+                      sentences=[sent(1, "Cells were frozen.")])
+        self.assertEqual(len(found("CH-12", paper)), 1)  # "Cell Biology" is not the left-out line, only a piece of it
+
+
+class Labels(unittest.TestCase):
+    def test_a_supplementary_figure_cited_in_brackets_at_a_line_start_is_no_caption(self):
+        """HT.a4: running text "(see | Figure S1). …" is no caption, so CH-13 must not stop the paper."""
+        paper = Paper("p", figures=[], tables=[],
+                      pages=[{"page": 1, "text": "Cells were transfected in mouse cells (see\nFigure S1). The vector was stable."}])
+        self.assertEqual(found("CH-13", paper), [])
+        paper.pages[0]["text"] += "\nFigure S2. Vector map."
+        self.assertEqual(len(found("CH-13", paper)), 1)  # a caption line still needs its record
+
 
 if __name__ == "__main__":
     unittest.main()

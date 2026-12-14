@@ -69,6 +69,12 @@ class HedgeLexiconTests(unittest.TestCase):
             hits = structure.uncertainty(f'The finding was {term} the prior result.')
             self.assertTrue(any(hit['category'] == category for hit in hits), term)
 
+    def test_recorded_lexicon_gaps_are_hedges(self):  # HT.a3: "did not show significant differences" and "implicated," were read as firm
+        cases = {"Toy assay Q did not show significant differences across mock trays.": "non_significance",
+                 "Toy pathway Z is implicated, per the mock model.": "association"}
+        for text, category in cases.items():
+            self.assertIn(category, {hit["category"] for hit in structure.uncertainty(text)}, text)
+
     def test_vietnamese_and_output_compatibility(self):
         hits = structure.uncertainty('Kết quả có thể chưa đủ chắc chắn.')
         self.assertTrue(hits)

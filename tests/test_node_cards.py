@@ -321,6 +321,29 @@ class NodeCardTests(unittest.TestCase):
         self.assertNotIn("cited_attribution", [p["code"] for p in node_cards._check_statement(
             "fields.definition", {**stmt, "attribution": "primary"}, {r["id"]: r for r in payload["sentences"]}, payload)])
 
+    def test_superscript_reference_pair_numbers_are_cited_ref_numbers(self):  # HT.a3: "^146,147" was read as 146147 (A2)
+        rows = list(db.read_jsonl(db.paper_dir("p") / "sentences.jsonl"))
+        rows[0]["text"] = "Ethylene glycol (EG) may increase survival by 10%.^146,147"
+        rows[0]["citations"] = [{"marker": "^146,147", "ref_nums": [146, 147], "style": "superscript", "start": 50, "end": 58}]
+        db.write_jsonl(db.paper_dir("p") / "sentences.jsonl", rows)
+        payload = self.task()
+        source_map = {r["id"]: r for r in payload["sentences"]}
+        codes = lambda text: [p["code"] for p in node_cards._check_statement("fields.cautions", {
+            "text": text, "sentence_ids": ["p:S0001"], "attribution": "cited_study", "hedge": "hedged"}, source_map, payload)]
+        self.assertNotIn("A2", codes("EG may increase survival by 10% (references 146 and 147)."))
+        self.assertIn("A2", codes("EG may increase survival by 10% (references 146 and 148)."))
+        # review 3.1.0: the card submit accepted, conform NC-01 (the same check on the stored quotes) struck it A2
+        from types import SimpleNamespace
+        from kbsys import conform_profile
+        reply = self.good_reply(payload)
+        reply["fields"]["definition"]["attribution"] = "cited_study"
+        reply["fields"]["cautions"] = {"text": "EG may increase survival by 10% (references 146 and 147).",
+                                       "sentence_ids": ["p:S0001"], "attribution": "cited_study", "hedge": "hedged"}
+        self.assertEqual(node_cards.submit(self.con, "v", "EG", reply, "tester")["status"], "accepted")
+        stored = db.read_json(config.STORE / "node_cards" / "v" / "local_eg.json")
+        store = SimpleNamespace(root=config.STORE, _data={})
+        self.assertEqual(conform_profile._card_problems(store, "v", "local_eg.json", stored), [])
+
     def test_instructions_name_the_rules_of_the_measured_card_errors(self):  # NP.2: MISSING, OTHER, UNSUPPORTED
         text = self.task()["instructions"]
         for rule in ("never fill a field with a sentence that does not answer it", "dose, species and stage",

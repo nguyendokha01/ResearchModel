@@ -75,7 +75,7 @@ entries:
   - {regex: "(?<![\\w-])(?:associat(?:e|es|ing)(?![\\w])|associated\\s+(?:with|to)|associations?|(?:is|are|was|were|be|been|being)\\s+(?:positively\\s+|negatively\\s+|significantly\\s+|strongly\\s+)?associated)(?![\\w])", category: association, strength: moderate, example: "The marker was associated with survival."}
   - {regex: "(?<![\\w-])correlat(?:e|es|ed|ing|ion|ions)(?:\\s+with)?(?![\\w])", category: association, strength: moderate, example: "Expression correlated with dose."}
   - {regex: "(?<![\\w-])link(?:ed|ing)?(?:\\s+to)?(?![\\w])", category: association, strength: moderate, example: "The phenotype was linked to age."}
-  - {regex: "(?<![\\w-])implicated\\s+in(?![\\w])", category: association, strength: moderate, example: "The pathway was implicated in stress response."}
+  - {regex: "(?<![\\w-])implicated(?:\\s+in|(?=\\s*,))(?![\\w])", category: association, strength: moderate, example: "The pathway was implicated in stress response."}
 
   # Weak or borderline significance and explicit non-significance
   - {phrase: "slightly", category: qualification, strength: moderate, example: "The value was slightly higher."}
@@ -96,6 +96,7 @@ entries:
   - {regex: "(?<![\\w])not\\s+(?:statistically\\s+)?significantly\\s+(?:different|changed|affected|altered)(?![\\w])", category: non_significance, strength: strong, example: "It was not significantly different (P > 0.05)."}
   - {regex: "(?<![\\w])no\\s+(?:statistically\\s+)?significant\\s+(?:difference|effect|change)s?(?![\\w])", category: non_significance, strength: strong, example: "There was no significant difference."}
   - {regex: "(?<![\\w])did\\s+not\\s+reach\\s+significance(?![\\w])", category: non_significance, strength: strong, example: "The endpoint did not reach significance."}
+  - {regex: "(?<![\\w])did\\s+not\\s+show\\s+(?:any\\s+)?(?:statistically\\s+)?significant\\s+(?:difference|effect|change)s?(?![\\w])", category: non_significance, strength: strong, example: "Toy assay Q did not show significant differences here."}
 
   # Trend and limited scope
   - {regex: "(?<![\\w])trend(?:ed|s)?\\s+toward(?![\\w])", category: trend, strength: moderate, example: "Values trended toward recovery."}

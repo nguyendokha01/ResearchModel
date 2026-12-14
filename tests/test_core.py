@@ -452,6 +452,13 @@ class Demo3Tests(unittest.TestCase):
             rows = self._mcp('list_pending_papers', {'vault': 'one'})
             self.assertEqual(any(r['paper_id'] == self.pid for r in rows), listed, status)
 
+    def test_pending_papers_hide_a_done_paper_even_when_v14_stale(self):
+        """HT.a5 follow-up: accepted analysis is never offered again; redo is the researcher's `--redo`."""
+        for flags in ([{'code': 'V14'}], []):
+            db.write_json(evidence._state_path(self.pid), {'status': 'done', 'attempt': 1, 'flags': flags})
+            rows = self._mcp('list_pending_papers', {'vault': 'one'})
+            self.assertFalse(any(r['paper_id'] == self.pid for r in rows), flags)
+
     def test_an_ai_task_without_progress_stops_after_one_fix_round(self):
         from kbsys import agent_tasks  # loop stop (researcher 2026-12-14): no paper units to enrich, so nothing changes
         for _ in range(workflow.FIX_LIMIT):
@@ -459,6 +466,107 @@ class Demo3Tests(unittest.TestCase):
         with patch.object(agent_tasks, '_submit_task', side_effect=AssertionError('ran past the limit')), \
                 self.assertRaisesRegex(workflow.Refused, 'fix_limit'):
             agent_tasks.submit_task(self.con, 'enrichment', self.pid, 'one', {})
+
+    def test_ai_task_list_leaves_out_a_task_past_the_fix_limit(self):
+        """HT.a1: list_ai_tasks still offered a task its submit refuses (fix_limit)."""
+        from kbsys import agent_tasks, relations
+        real = relations.enrich
+        listed = lambda: [r['id'] for r in agent_tasks.list_tasks(self.con, 'one', 'enrichment')['enrichment']]
+        with patch.object(relations, 'enrich', side_effect=lambda con, pid=None, dry_run=False:
+                          {'eligible': 1} if dry_run else real(con, pid)):  # one unit waits; the reply changes nothing
+            self.assertEqual(listed(), [self.pid])
+            for _ in range(workflow.FIX_LIMIT):
+                self.assertFalse(agent_tasks.submit_task(self.con, 'enrichment', self.pid, 'one', {})['ok'])
+            self.assertEqual(listed(), [])
+
+    def test_pending_papers_leave_out_profiles_the_submit_refuses(self):
+        """HT.a1: a done paper whose waiting profiles are past fix_limit (their submits are refused) was still listed."""
+        (config.CONFIG_DIR / 'ingest.yaml').write_text('analysis:\n  require_structured_profiles: true\n', encoding='utf-8')
+        db.write_json(evidence._state_path(self.pid), {'status': 'done', 'attempt': 1})
+        listed = lambda: any(r['paper_id'] == self.pid for r in self._mcp('list_pending_papers', {'vault': 'one'}))
+        self.assertTrue(listed())
+        forged = {'answers': {k: {'text': 'Example answer', 'sentence_ids': ['foreign:S0001']} for k in structure.WH}}
+        for _ in range(workflow.FIX_LIMIT):
+            self.assertFalse(structure.submit_profile(self.con, self.pid, forged, 'test')['ok'])
+        self.assertTrue(listed())  # the protocol profile still takes a submit
+        for _ in range(workflow.FIX_LIMIT):
+            with self.assertRaises(ValueError):
+                structure.submit_protocol(self.con, self.pid, {}, 'test')
+        self.assertFalse(listed())
+
+    def test_finish_result_names_only_profiles_the_submit_takes(self):
+        """HT.a2 (left from HT.a1): after finish/submit the reply still sent the agent to a profile past fix_limit."""
+        forged = {'answers': {k: {'text': 'Example answer', 'sentence_ids': ['foreign:S0001']} for k in structure.WH}}
+        for _ in range(workflow.FIX_LIMIT):
+            self.assertFalse(structure.submit_profile(self.con, self.pid, forged, 'test')['ok'])
+        r = mcp_server._with_profiles(self.pid, {'status': 'done', 'next_step': 'Stored.'})
+        self.assertNotIn('get_section_profile', r['next_step'])
+        self.assertIn('get_protocol_profile', r['next_step'])
+
+    def _refuse_profiles(self, wh=True):
+        """FIX_LIMIT failed submits of the WH profile (wh) or of the protocol profile: its submit is then refused."""
+        forged = {'answers': {k: {'text': 'Example answer', 'sentence_ids': ['foreign:S0001']} for k in structure.WH}}
+        for _ in range(workflow.FIX_LIMIT):
+            if wh:
+                self.assertFalse(structure.submit_profile(self.con, self.pid, forged, 'test')['ok'])
+            else:
+                with self.assertRaises(ValueError):
+                    structure.submit_protocol(self.con, self.pid, {}, 'test')
+
+    def test_analyze_result_names_only_profiles_the_submit_takes(self):
+        """HT.a6 (final review): `_analyze_one` still named a profile its submit refuses (fix_limit)."""
+        db.write_json(self.folder / 'analysis_state.json', {'status': 'done'})
+        analyze = lambda: pipeline._analyze_one(self.con, 'one', self.pid, None, lambda *a: None,
+                                                {'analysis': {'require_structured_profiles': True}})
+        self._refuse_profiles()
+        r = analyze()
+        self.assertEqual((r['waiting'], r['profiles']['pending']), (True, ['protocols']))
+        self.assertNotIn('section_profile', r['message'])
+        self.assertIn('protocol_profile', r['message'])
+        self._refuse_profiles(wh=False)
+        r = analyze()
+        self.assertEqual((r['waiting'], r['profiles']['pending']), (True, []))  # incomplete, no AI work
+        self.assertIn('protocol_profile', r['message'])  # ...but the stuck paper says why: refused, needs --redo
+        self.assertIn('--redo', r['message'])
+        self.assertIn('fix_limit', r['message'])
+
+    def test_pending_paper_row_names_only_profiles_the_submit_takes(self):
+        """HT.a6 (final review): a list_pending_papers row still showed a profile its submit refuses as pending."""
+        (config.CONFIG_DIR / 'ingest.yaml').write_text('analysis:\n  require_structured_profiles: true\n', encoding='utf-8')
+        db.write_json(evidence._state_path(self.pid), {'status': 'done', 'attempt': 1})
+        self._refuse_profiles()
+        rows = [r for r in self._mcp('list_pending_papers', {'vault': 'one'}) if r['paper_id'] == self.pid]
+        self.assertEqual([r['structured_profiles']['pending'] for r in rows], [['protocols']])
+
+    def test_draft_tools_refuse_a_finished_paper(self):
+        """HT.a2: add_units / skip_sentences / remove_units still wrote a draft for a done or review paper."""
+        unit = {'unit_type': 'method_detail', 'sentence_ids': ['S0003'], 'terms': {'methods': ['Example protocol']},
+                'statement': 'The example protocol used 5 mg for 2 hours.'}
+        calls = (('add_units', {'units': [unit]}), ('remove_units', {'draft_numbers': [1]}),
+                 ('skip_sentences', {'skipped': [{'sentence_id': 'S0001', 'reason': 'fixture'}]}))
+        for status, code in (('done', 'accepted_final'), ('review', 'fix_limit')):
+            db.write_json(evidence._state_path(self.pid), {'status': status, 'attempt': 3})
+            for name, args in calls:
+                r = self._mcp(name, {'paper_id': self.pid, **args})
+                self.assertEqual((r['status'], r['errors'][0]['code']), ('refused', code), (name, r))
+                self.assertEqual(r['errors'], evidence.submit(self.con, self.pid, {})['errors'])  # submit's wording
+                self.assertFalse(evidence._draft_path(self.pid).exists(), name)
+
+    def test_structured_ai_runs_only_for_one_named_paper(self):
+        """HT.a2: `steps analyze --structured-ai` called the profile AI for every paper of the vault, old ones too."""
+        import kb
+        from types import SimpleNamespace
+        from kbsys import analysis_runner
+        run = lambda **kw: pipeline.run(self.con, config.load(), 'one', 'analyze', say=lambda *a: None, structured_ai=True, **kw)
+        cli = SimpleNamespace(command='steps', status=False, step='analyze', vault='one', limit=None, structured_ai=True,
+                              max_chunks=1, paper=None)
+        with patch.object(analysis_runner, 'run_structured', return_value={'status': 'waiting'}) as ai:
+            for call in (run, lambda: run(paper_id='not_in_this_vault'), lambda: kb.cmd_demo3(cli, config.load(), self.con)):
+                with self.assertRaisesRegex(ValueError, '--paper'):
+                    call()
+            ai.assert_not_called()
+            run(paper_id=self.pid)
+            ai.assert_called_once()
 
     def test_a_code_change_does_not_rerun_a_done_paper_stage(self):
         code = self.root / 'scripts' / 'kbsys' / 'quality.py'

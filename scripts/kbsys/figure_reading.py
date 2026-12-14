@@ -27,8 +27,10 @@ _NUMBER = re.compile(
     r"(?<![A-Za-z0-9_])[-+]?(?:(?:\d+(?:\.\d*)?)|(?:\.\d+))"
     r"(?:[eE][-+]?\d+)?%?"
 )
-# Capitalised words that carry a real quantity ("Day-3", "Group-91"): a hyphen after them does not make a marker name.
-_QUANTITY = r"(?!(?:Day|Week|Group|Dose|Sample|Well|Passage|Patient|Case|Cell|Line|Batch|Run|Trial|Figure|Table|Panel)-)"
+# Words that carry a real quantity ("Day-3", "day-7", "Group-91"): a hyphen after them does not make a marker name.
+# Capitalised or lower case only: an all-caps form is a name (LINE-1).
+_QUANTITY_WORDS = "Day|Week|Group|Dose|Sample|Well|Passage|Patient|Case|Cell|Line|Batch|Run|Trial|Figure|Table|Panel"
+_QUANTITY = rf"(?!(?:{_QUANTITY_WORDS}|{_QUANTITY_WORDS.lower()})-)"
 _LABEL = re.compile(r"\b(?:Fig(?:ure)?s?\.?|Tables?|Panels?)\s*S?\d+[A-Za-z]?(?:\s*[-–,]\s*S?\d+[A-Za-z]?(?![\d.%]))*"
                     r"|(?-i:\b" + _QUANTITY + r"[A-Z][A-Za-z]+-\d+[A-Za-z0-9]*\b|\b\d+[A-Z]{1,2}\b(?![.,]?\d))", re.I)
 # Digits inside a name (SIRT2/5/6, Tuj-1, 5,6-dihydro...) are not a quantity; "5-fold", "24-hour" are.
@@ -655,7 +657,7 @@ def _priority(bundle, mention_rows=None):
 
 
 def pending(con, vault, include_formulas=False):
-    """List current-vault objects with a verified crop and no current reading."""
+    """List current-vault objects with a verified crop that a submit still takes (no current reading, below fix_limit)."""
     if con is None or not isinstance(vault, str) or not vault:
         raise ValueError("A database connection and vault are required")
     paper_ids = [row[0] for row in con.execute(
@@ -680,11 +682,13 @@ def pending(con, vault, include_formulas=False):
                 crop_path, crop_sha256 = _verified_crop(paper_id, bundle)
             except (OSError, TypeError, ValueError, KeyError):
                 continue
-            try:
-                saved = load(paper_id, bundle["object_id"])
+            try:  # the stops the submit asks (HT.a1): a current reading (accepted_final) or fix_limit
+                digest = _cited_digest(bundle.get("caption") or [], _mention_sentences(paper_id, bundle, sentence_rows))
+                refused = workflow.ai_refusal(*_stop(paper_id, {"object_id": bundle["object_id"],
+                                                                "crop_sha256": crop_sha256, "cited_text_sha256": digest}))
             except (OSError, TypeError, ValueError):
-                saved = None
-            if saved is not None and not saved.get("stale"):
+                refused = None
+            if refused:
                 continue
             mention_rows = _mention_rows(bundle, sentence_rows)
             rows = (bundle.get("caption") or []) + mention_rows + (bundle.get("data") or [])

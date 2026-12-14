@@ -363,7 +363,7 @@ def page_text_is_in_sentences(paper):
     are found through sections.json; words broken at a line end are not compared."""
     pages = [(page.get("page"), [ln.strip() for ln in str(page.get("text") or "").splitlines() if ln.strip()])
              for page in paper.pages]
-    left = {page.get("page"): " ".join(renumber._compact(i.get("text")) for i in page.get("left_out") or [])
+    left = {page.get("page"): {renumber._compact(i.get("text")) for i in page.get("left_out") or []}  # whole lines, not a piece
             for page in paper.pages}
     key = lambda line: re.sub(r"\d+", "#", line.casefold())
     seen = collections.defaultdict(set)
@@ -383,7 +383,7 @@ def page_text_is_in_sentences(paper):
 # ---------------------------------------------------------------- SX.3 no-loss: CH-13 labels, CHR-09 symbols, FG-06 crops
 
 _PRINTED_LABEL = re.compile(r"(?i)(?:fig\.?|figure|table)\s*(S?)(\d+)")
-_PANEL = re.compile(r"[A-Za-z](?![A-Za-z])")  # "Fig. 7f)", "Figure S6A)": a panel cited in running text
+_PANEL = re.compile(r"[A-Za-z](?![A-Za-z])|\)")  # "Fig. 7f)", "Figure S6A)", "Figure S1)": cited in running text
 _SUPPLEMENT_BEFORE = re.compile(r"(?i)supplementa(?:ry|l)\W*$")
 
 
@@ -396,7 +396,8 @@ def _numbers(rows):
 def printed_labels_have_objects(paper):
     """A "Fig./Figure/Table n" label that starts a line of the page text of the main PDF is a caption, and its figure or table
     record must exist. Running text citing a supplementary item is no caption: the line before ends with "Supplementary" or
-    "Supplemental" ("…shown in Supplementary | Table 1."), or a panel letter follows the number ("Fig. 7f)", "Figure S6A)")."""
+    "Supplemental" ("…shown in Supplementary | Table 1."), or a panel letter or a closing bracket follows the number
+    ("Fig. 7f)", "Figure S6A)", "(see | Figure S1)")."""
     have = {"fig": _numbers(paper.figures), "tab": _numbers(paper.tables)}
     for page in paper.pages:
         lines = [ln.strip() for ln in str(page.get("text") or "").splitlines()]

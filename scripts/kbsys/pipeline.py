@@ -51,12 +51,16 @@ def rebuild_vault_notes(con, vault, say=print):
             'tidy_moved': len(tidy['moved']), 'mother_vault': mother,
             'neural_index': (warm or {}).get('index_status', 'skipped')}
 
-def run(con, cfg, vault, step, say=print, limit=None, structured_ai=False, structured_max_chunks=1):
+def run(con, cfg, vault, step, say=print, limit=None, structured_ai=False, structured_max_chunks=1, paper_id=None):
     from . import answer, concepts, concept_notes, ghosts, ingest, notes, quality, relations, structure, vectors
     if step not in STEPS:
         raise ValueError('Unknown stage')
     if not config.vault_dir(vault).is_dir():
         raise ValueError('Choose an existing vault')
+    paper_steps = ('quality', 'structure', 'analyze')
+    if (structured_ai or paper_id) and (paper_id not in _papers(con, vault) or step not in paper_steps):  # HT.a2: never the profile AI of a whole vault
+        raise ValueError(f'Name one paper of this vault (--paper P, stages {"/".join(paper_steps)}); '
+                         '--structured-ai calls the profile AI for that paper only')
     code = list(config.ROOT.joinpath('scripts/kbsys').glob('*.py')) + list(config.CONFIG_DIR.glob('*.yaml'))
     code = [p for p in code if p.name != 'secrets.yaml']
     options = {'vault': vault, 'step': step, 'limit': limit, 'structured_ai': structured_ai, 'structured_max_chunks': structured_max_chunks}
@@ -73,11 +77,11 @@ def run(con, cfg, vault, step, say=print, limit=None, structured_ai=False, struc
             state = workflow.checkpoint(step, vault, inputs, outputs, lambda: ingest.run(cfg, con, vault, say=say), options)
             con.commit()
             return [state]
-        if step in ('quality', 'structure', 'analyze'):
+        if step in paper_steps:
             # Per paper: its own files and PAPER_STAGE_VERSION, not the code hashes (KE_HOACH_BRAIN §5 B6): a commit
             # must not rerun and rewrite every done paper of the vault (rule 9). Bump the version to rerun them all.
             options['version'] = PAPER_STAGE_VERSION
-            for pid in pids[:limit] if limit else pids:
+            for pid in [paper_id] if paper_id else pids[:limit] if limit else pids:
                 folder = db.paper_dir(pid)
                 base = [folder / name for name in ('metadata.json', 'sentences.jsonl', 'tables.jsonl', 'figures.jsonl')]
                 meta = db.read_json(folder / 'metadata.json', {}) or {}
@@ -258,6 +262,14 @@ def _analyze_one(con, vault, pid, runner, say, cfg, structured_ai=False, structu
     state = db.read_json(db.paper_dir(pid) / 'analysis_state.json', {}) or {}
     from . import structure
     profiles = structure.completion(pid) if (cfg.get('analysis') or {}).get('require_structured_profiles') else {'complete': True, 'pending': []}
+    refused = profiles['pending']
+    profiles['pending'] = structure.open_profiles(pid) if refused else []  # a refused profile is no work (HT.a6)
+    refused = [p for p in refused if p not in profiles['pending']]
+    message = ('Cần ' + ' và '.join(f'get/submit_{structure._PENDING_PROFILE[p][0]}' for p in profiles['pending'])
+               + ' qua MCP.') if profiles['pending'] else ''
+    if refused and not profiles['pending']:  # no AI work, but the paper stays incomplete: say why, only the researcher reopens (--redo)
+        message = 'Hồ sơ bị từ chối, chỉ chủ kho dùng --redo: ' + '; '.join(
+            f"{structure._PENDING_PROFILE[p][0]} ({workflow.ai_refusal(*structure._profile_stop(pid, structure._PENDING_PROFILE[p][0]), structure._accepted(pid, structure._PENDING_PROFILE[p][1]))})"
+            for p in refused)
     return {'runner': result, 'waiting': state.get('status') != 'done' or not profiles['complete'],
-            'state': state.get('status', 'pending'), 'profiles': profiles,
-            'message': 'Cần get/submit_section_profile và get/submit_protocol_profile qua MCP.' if not profiles['complete'] else ''}
+            'state': state.get('status', 'pending'), 'profiles': profiles, 'message': message}

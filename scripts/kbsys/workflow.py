@@ -90,12 +90,16 @@ def _ai_fails(path, key, revision):
 
 
 def ai_refusal(path, key, revision, final, limit=FIX_LIMIT):
-    """Why one more AI submit of `key` is refused, or None (also asked before a paid provider call)."""
+    """Why one more AI submit of `key` is refused, or None (also asked before a paid provider call and by the pending
+    lists, HT.a1). `revision` may be a callable: a list builds an item's task only when the item has `limit` fails."""
     if final:
         return (f'accepted_final: {key} already has an accepted result; accepted results are final. '
                 'Only the researcher reopens one (CLI --redo).')
-    fails = _ai_fails(path, key, revision)[1]
-    if fails >= limit:
+    entry = _ai_fails(path, key, None)[0].get(key) or {}
+    fails = entry.get('fails', 0)
+    if fails >= limit and callable(revision):
+        revision = revision()
+    if fails >= limit and entry.get('revision') == revision:
         return (f'fix_limit: {fails} failed submits of {key} on this source (limit {limit}: one try plus one fix '
                 'round). It stays an exception: list it, do not retry.')
     return None

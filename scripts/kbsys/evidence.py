@@ -1082,6 +1082,22 @@ def _state_path(paper_id):
     return db.paper_dir(paper_id) / "analysis_state.json"
 
 
+def _refusal(paper_id, max_attempts=None, redo=False):
+    """submit's refusal for a paper whose analysis is final (done, or review after its last attempt), else None.
+    The draft tools ask it first too (HT.a2): a finished paper gets no draft."""
+    state = db.read_json(_state_path(paper_id), {}) or {}
+    stale = any(isinstance(f, dict) and f.get("code") == "V14" for f in state.get("flags") or ())
+    if state.get("status") not in ("done", "review") or redo or stale:
+        return None
+    code, why = (("accepted_final", "The analysis of this paper is done; accepted analyses are final.")
+                 if state["status"] == "done" else
+                 ("fix_limit", f"The paper used its {state.get('attempt')} attempts and went to review; it stays an exception."))
+    return {"ok": False, "status": "refused", "attempt": state.get("attempt"),
+            "max_attempts": max_attempts or state.get("max_attempts"),
+            "errors": [{"code": code, "message": why + " Only the researcher reopens it (kb.py submit-analysis --redo)."}],
+            "next_step": "Nothing stored. Do not submit this paper again; move on to the next paper."}
+
+
 def submit(con, paper_id, submission, max_attempts=None, redo=False):
     """Validate, store what passed, and say what to do next. Caller commits.
 
@@ -1093,15 +1109,10 @@ def submit(con, paper_id, submission, max_attempts=None, redo=False):
     source drift (V14, after a re-extraction) makes it stale like a stale node card."""
     cfg = config.load()
     max_attempts = max_attempts or (cfg.get("analysis") or {}).get("max_attempts", 3)
+    refused = _refusal(paper_id, max_attempts, redo)
+    if refused:
+        return refused
     state = db.read_json(_state_path(paper_id), {}) or {}
-    stale = any(isinstance(f, dict) and f.get("code") == "V14" for f in state.get("flags") or ())
-    if state.get("status") in ("done", "review") and not (redo or stale):
-        code, why = (("accepted_final", "The analysis of this paper is done; accepted analyses are final.")
-                     if state["status"] == "done" else
-                     ("fix_limit", f"The paper used its {state.get('attempt')} attempts and went to review; it stays an exception."))
-        return {"ok": False, "status": "refused", "attempt": state.get("attempt"), "max_attempts": max_attempts,
-                "errors": [{"code": code, "message": why + " Only the researcher reopens it (kb.py submit-analysis --redo)."}],
-                "next_step": "Nothing stored. Do not submit this paper again; move on to the next paper."}
     from . import quality
     preflight = quality.inspect(paper_id)
     if not preflight["ready_for_analysis"]:
@@ -1596,6 +1607,9 @@ def _draft_progress(ctx, draft):
 def add_units(con, paper_id, units):
     """Check units one by one and keep those without errors in the paper's draft.
     Returns per-unit results with the draft number of each kept unit (used by summary)."""
+    refused = _refusal(paper_id)
+    if refused:
+        return refused
     ctx = PaperContext(con, paper_id)
     draft = _draft(paper_id)
     results = []
@@ -1615,6 +1629,9 @@ def add_units(con, paper_id, units):
 
 def skip_sentences(con, paper_id, skipped):
     """Record must-cover sentences that deserve no unit, each with a reason."""
+    refused = _refusal(paper_id)
+    if refused:
+        return refused
     ctx = PaperContext(con, paper_id)
     draft = _draft(paper_id)
     known = {s["sentence_id"] for s in draft["skipped"]}
@@ -1635,6 +1652,9 @@ def skip_sentences(con, paper_id, skipped):
 
 def remove_units(con, paper_id, draft_numbers):
     """Remove draft units by their draft numbers (later numbers shift down)."""
+    refused = _refusal(paper_id)
+    if refused:
+        return refused
     ctx = PaperContext(con, paper_id)
     draft = _draft(paper_id)
     drop = {int(n) for n in (_as_list(draft_numbers) or []) if str(n).strip().isdigit()}

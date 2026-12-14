@@ -318,7 +318,7 @@ clauses:
     audit: [AGENTS-fulltext, CONTRACTS-2.0, SX.1]
   - id: CH-13
     stage: CH
-    rule: "Every Figure or Table label printed at the start of a line of the main PDF is a caption whose figure or table record exists; running text citing a supplementary item (the line before ends with Supplementary or Supplemental, or a panel letter follows the number) is no caption."
+    rule: "Every Figure or Table label printed at the start of a line of the main PDF is a caption whose figure or table record exists; running text citing a supplementary item (the line before ends with Supplementary or Supplemental, or a panel letter or a closing bracket follows the number) is no caption."
     vi: "Mọi nhãn Hình/Bảng in đầu dòng trong PDF chính là chú thích và phải có bản ghi hình/bảng; câu thân bài nhắc hình/bảng phụ lục không phải chú thích."
     pass: "0 printed caption labels without a record (SX.2: 25 of 25 papers; the 4 labels first counted in SX.1 were supplementary mentions)."
     fail: "A printed Figure/Table caption label has no figure or table record; quality.inspect blocker caption_without_object (steps quality waits)."

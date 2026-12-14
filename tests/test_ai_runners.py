@@ -227,6 +227,27 @@ class NodeRunnerTests(test_node_cards.NodeCardTests):
         self.assertEqual(pending.call_args.kwargs, {"paper_id": "p"})
 
 
+    def test_pending_leaves_out_a_node_the_submit_refuses(self):
+        """HT.a1: a node past fix_limit, or with an accepted card that is not stale (also one with new evidence), was
+        still listed although its submit is refused."""
+        bad = self.good_reply()
+        bad["fields"]["definition"]["sentence_ids"] = ["p:S9999"]
+        for _ in range(node_cards.FIX_LIMIT):
+            self.assertEqual(node_cards.submit(self.con, "v", "EG", bad, "tester")["status"], "needs_fix")
+        self.assertEqual(node_cards.pending(self.con, "v"), [])
+        self.assertEqual(node_cards.pending(self.con, "v", paper_id="p"), [])
+        self.assertTrue(node_cards.submit(self.con, "v", "EG", self.good_reply(), "researcher", redo=True)["ok"])
+        self._write_paper("new", "primary_research", [
+            self._sentence("new:S0001", 1, "EG was also evaluated in a second paper.", "results", "new")
+        ], [{"unit_id": "new:E1", "seq": 1, "unit_type": "result", "status": "ok",
+             "statement": "EG was evaluated.", "sentence_ids": ["new:S0001"]}])
+        self.con.execute("INSERT INTO paper_vaults(paper_id,vault) VALUES(?,?)", ("new", "v"))
+        self.con.execute("INSERT INTO concept_links VALUES(?,?,?,?,?,?)",
+                         ("local:eg", "new", "studied", 1, "results", "new:S0001"))
+        self.con.commit()
+        self.assertEqual(node_cards.load_status("v", "local:eg")["card_currency"], "current_with_new_evidence")
+        self.assertEqual(node_cards.pending(self.con, "v"), [])
+
     def test_unknown_paper_is_an_error_not_an_empty_list(self):
         """Review NP.4: `node-card pending|run-pending --paper` with a wrong id (or a paper of another vault)
         returned [] and looked like "nothing to do"."""
@@ -269,6 +290,17 @@ class FigureRunnerTests(test_figure_reading.FigureReadingTests):
         with no_call:
             self.assertEqual(figure_reading.run("paper", object_id, provider="anthropic")["status"], "refused")
         self.assertEqual(figure_reading.load("paper", object_id)["analyst"], "sonnet")
+
+    def test_pending_leaves_out_an_object_the_submit_refuses(self):
+        """HT.a1: an object past fix_limit was still listed although its submit is refused; a current reading too."""
+        _f, failing, _c = self.add_paper("p1")
+        _f, done, _c = self.add_paper("p2")
+        self.assertEqual({row["object_id"] for row in figure_reading.pending(self.con, "vault")}, {failing, done})
+        for _ in range(workflow.FIX_LIMIT):
+            with self.assertRaisesRegex(ValueError, "Invented number"):
+                figure_reading.submit("p1", failing, self.reply("p1:S0001", "The caption reports 99."), "sonnet")
+        self.assertTrue(figure_reading.submit("p2", done, self.reply("p2:S0001"), "sonnet")["ok"])
+        self.assertEqual(figure_reading.pending(self.con, "vault"), [])
 
     def test_image_blind_command_cli_stores_no_reading(self):
         """Review NP.4: a `command` CLI that cannot open image files is refused before it runs; the figure is

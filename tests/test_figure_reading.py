@@ -229,6 +229,8 @@ class NoteLabelTests(unittest.TestCase):
         self.assertEqual(claims("Day-3, Group-91, Well-12 and Dose-50 stay claims"), {("3", ""), ("91", ""), ("12", ""), ("50", "")})
         self.assertEqual(figure_reading._NAME_NUMBER.sub(" ", "Group-91 and Tuj-1"), "Group-91 and  ")  # same words in the summary rule
         self.assertEqual(claims("Day 3 and 91 cells"), {("3", ""), ("91", "")})  # a name needs its hyphen: plain numbers stay claims
+        # HT.a3: a lower-case quantity word ("day-7") was dropped as a name; an all-caps name (LINE-1) stays a name
+        self.assertEqual(figure_reading._claim_numbers("day-7 and week-2 differ in LINE-1"), {("7", ""), ("2", "")})
         self.assertEqual({n for n, _ in claims("3.5-fold, 10mg, 10-day, p<0.05, Figure 1, 35% up")},
                          {"3.5", "10", "0.05", "35"})
 
