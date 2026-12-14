@@ -28,6 +28,7 @@ Command line, from the root:
 1 - Mo trang chinh.bat, 2 - Ket noi AI (MCP).bat   the two files to double-click
 HUONG_DAN.md                     guide for the researcher (Vietnamese)
 AGENTS.md                        the rules every AI session follows
+CHANGELOG.md                     version history (Vietnamese)
 scripts/kb.py, web.py            CLI and local web page
 scripts/kbsys/                   the library (module map: docs/ARCHITECTURE.md)
 tests/                           unit tests (offline, synthetic data, temp stores)

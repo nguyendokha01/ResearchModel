@@ -82,7 +82,17 @@ class ReleaseTests(unittest.TestCase):
         for name in ("docs/status/2026-10.md", "docs/plan/full-2026-10-17.md", "docs/plan/G4-AN.md", "docs/DECISIONS.md"):
             self.assertTrue(package.NEVER.search(name), name)
         self.assertTrue(package.RELEASE_NEVER.search(".claude/skills/dev-workflow/SKILL.md"))
+        self.assertTrue(package.NEVER.search("tools/defuddle/node_modules/defuddle/dist/cli.js"))  # third-party, git-ignored
+        self.assertFalse(package.NEVER.search("tools/defuddle/package-lock.json"))
+        for name in package.RELEASE_SKILLS:  # user-facing skills ship (researcher 2026-11-09); hooks, settings, look-alikes do not
+            self.assertFalse(package.RELEASE_NEVER.search(f".claude/skills/{name}/SKILL.md"), name)
+        for name in (".claude/skills/brainstorm-x/SKILL.md", ".claude/skills/brainstorm", ".claude/hooks/guard.py",
+                     ".claude/settings.json", ".claude/skills/defuddle/SKILL.md"):
+            self.assertTrue(package.RELEASE_NEVER.search(name), name)
         self.assertTrue(package.RELEASE_NEVER.search("tests/test_review_gate.py"))  # it loads the hooks, which are not shipped
+        for name in ("tests/test_np2_breaks.py", "tests/test_np2_round2.py", "tests/test_sx2.py"):  # built on the library (3.0.0)
+            self.assertTrue(package.RELEASE_NEVER.search(name), name)
+        self.assertFalse(package.RELEASE_NEVER.search("tests/test_np2_round2_media.py"))
         self.assertFalse(package.NEVER.search("docs/ARCHITECTURE.md"))
         text = "# Rules\n## Evidence rules\n1. No invention.\n## Working on the code\nsee docs/status/2026-10.md\nprivate dev rules\n"
         out = package.DEV_SECTION.sub("", text)

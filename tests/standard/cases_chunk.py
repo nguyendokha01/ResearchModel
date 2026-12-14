@@ -139,6 +139,43 @@ def pages_lost(tmp):
 
 CASES["CH-12"] = one(pages_clean, pages_lost)
 
+
+# ---------------------------------------------------------------- SX.3: CH-13, CHR-09, FG-06
+
+def labels_ok(tmp):
+    """A caption with its object; running text citing supplementary items (kelmorin2018, varnel2022, ostrik2025) is no caption."""
+    return Paper("p", figures=[{"figure_id": "p:F1", "label": "Figure 1"}], tables=[],
+                 pages=[{"page": 1, "text": "Fig. 1. Frozen cells.\nthe map (Supplementary\nFig. 7f). The model fits.\n"
+                                            "All primers are shown in Supplementary\nTable 1.\nFigure S6A). We also measured"}])
+
+
+def labels_lost(tmp):
+    return Paper("p", figures=[{"figure_id": "p:F1", "label": "Figure 1"}], tables=[],
+                 pages=[{"page": 1, "text": "Fig. 1. Frozen cells.\nCells were counted.\nTable 2. Survival rates by group."}])
+
+
+CASES["CH-13"] = one(labels_ok, labels_lost)
+CASES["CHR-09"] = one(
+    lambda tmp: Paper("p", pages=[{"page": 1, "text": "Rates were 45 ± 2 % at 37 °C (n × 3, P ≤ 0.05, 5 µm, α)."}],
+                      sentences=[sent(1, "Rates were 45 ± 2 % at 37 °C (n × 3, P ≤ 0.05, 5 μm, α).")]),
+    lambda tmp: Paper("p", pages=[{"page": 1, "text": "Rates were 45 ± 2 % at 37 °C."}],
+                      sentences=[sent(1, "Rates were 45 2 % at 37 °C.")]))
+
+
+def crops(tmp, sha=None):
+    """One figure and one formula bundle whose crop files exist; `sha` replaces the formula crop's recorded SHA-256."""
+    import hashlib
+    (tmp / "crops").mkdir(exist_ok=True)
+    (tmp / "crops" / "f.png").write_bytes(b"figure")
+    (tmp / "crops" / "m.png").write_bytes(b"formula")
+    digest = lambda name: hashlib.sha256((tmp / "crops" / name).read_bytes()).hexdigest()
+    manifest = {"bundles": [{"object_id": "p:F1", "kind": "figure", "crop": {"path": "crops/f.png", "sha256": digest("f.png")}},
+                            {"object_id": "p:M1", "kind": "formula", "crop": {"path": "crops/m.png", "sha256": sha or digest("m.png")}}]}
+    return Paper("p", folder=tmp, figures=[{"figure_id": "p:F1", "label": "Figure 1"}], tables=[], manifest=manifest)
+
+
+CASES["FG-06"] = one(crops, lambda tmp: crops(tmp, sha="0" * 64))
+
 RED = {
     "CH-08": "rows without lay_size/lay_ref (stored before the G5 re-extraction) are still layout because of 'University' or a length over 600",
 }

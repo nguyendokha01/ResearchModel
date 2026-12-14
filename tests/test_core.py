@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from kbsys import answer, config, db, evidence, neural, notes, pipeline, structure, workflow, vectors
+from kbsys import answer, config, db, evidence, mcp_server, neural, notes, pipeline, structure, workflow, vectors
 
 class Demo3Tests(unittest.TestCase):
     def setUp(self):
@@ -91,7 +91,9 @@ class Demo3Tests(unittest.TestCase):
         good = {'answers': {k: {'text': None, 'reason': 'Not supplied by this Introduction.'} for k in structure.WH}}
         good.update({k: structure.prepare(self.pid)[k] for k in ('source_sha256', 'revision_of')})
         good['answers']['what'] = {'text': self.rows[0]['text'], 'sentence_ids': [self.rows[0]['sentence_id']]}
-        r = structure.submit_profile(self.con, self.pid, good, 'test')
+        with self.assertRaisesRegex(workflow.Refused, 'fix_limit'):  # two failed submits: one try plus one fix round
+            structure.submit_profile(self.con, self.pid, good, 'test')
+        r = structure.submit_profile(self.con, self.pid, good, 'test', redo=True)
         self.assertTrue(r['ok'])
         self.assertEqual(r['answers']['what']['quotes'][0]['text'], self.rows[0]['text'])
         self.rows[0]['text'] += ' Updated.'
@@ -128,6 +130,36 @@ class Demo3Tests(unittest.TestCase):
         self.assertTrue(any(r['status'] == 'failed' for r in workflow.status()))
         r = workflow.checkpoint('empty', 'x', [], [self.root / 'missing'], lambda: {})
         self.assertEqual(r['status'], 'waiting')
+
+    def test_workflow_status_is_a_bounded_summary_and_full_keeps_the_detail(self):
+        # MCP workflow_status returned ~5.9 MB (every `result` and fingerprint, 2026-11-30): one row per checkpoint, bounded
+        ok = self.root / 'ok'
+        ok.write_text('x')
+        big = lambda: {'blob': 'x' * 500_000}
+        workflow.checkpoint('big', 'done', [], [ok], big)
+        workflow.checkpoint('big', 'wait', [], [self.root / f'gone{i}' for i in range(25)], big)
+        with self.assertRaises(ValueError):
+            workflow.checkpoint('big', 'fail', [], [ok], lambda: {'error': 'e' * 1000})
+        folder = config.STORE / 'workflow'
+        workflow.atomic_json(folder / 'job_last.json', {'running': False, 'action': 'connect', 'vault': 'one', 'log': ['x'], 'result': big()})
+        (folder / 'bad.json').write_text('{broken', encoding='utf-8')
+        rows = mcp_server.call_tool(self.con, config.load(), 'workflow_status', {})
+        self.assertLess(len(json.dumps(rows, ensure_ascii=False)), 6000)
+        self.assertFalse({'result', 'output_fingerprints', 'output_paths', 'input_sha256', 'log'} & {k for r in rows for k in r})
+        by = {r.get('scope') or r['file']: r for r in rows}
+        done, wait, fail = by['done'], by['wait'], by['fail']
+        self.assertEqual((done['stage'], done['status'], done['missing_outputs']), ('big', 'done', []))
+        self.assertTrue(done['started'] and done['ended'])
+        self.assertEqual(done['file'], workflow.checkpoint_path('big', 'done').name)
+        self.assertEqual(wait['status'], 'waiting')
+        self.assertEqual((len(wait['missing_outputs']), wait['missing_outputs_total']), (10, 25))
+        self.assertEqual(fail['status'], 'failed')
+        self.assertTrue(fail['error'].startswith('ValueError: eee') and len(fail['error']) <= 300)
+        self.assertEqual((by['job_last.json']['action'], by['job_last.json']['running']), ('connect', False))
+        self.assertEqual(by['bad.json']['status'], 'invalid')
+        full = next(r for r in workflow.status(full=True) if r.get('scope') == 'done')
+        self.assertEqual(len(full['result']['blob']), 500_000)
+        self.assertIn('output_fingerprints', full)
 
     def test_writer_lock_excludes_other_process_identity(self):
         with workflow.writer_lock('test'):
@@ -282,19 +314,21 @@ class Demo3Tests(unittest.TestCase):
         self.assertEqual(r['protocols'][0]['steps'][1]['quotes'][0]['text'], b['text'])
         partial = json.loads(json.dumps(good))
         partial['protocols'][0]['details'][0]['value'] = '5 m'
-        with self.assertRaisesRegex(ValueError, 'not present'):
+        with self.assertRaisesRegex(workflow.Refused, 'accepted_final'):  # an accepted profile is final
             structure.submit_protocol(self.con, self.pid, partial, 'test')
+        with self.assertRaisesRegex(ValueError, 'not present'):
+            structure.submit_protocol(self.con, self.pid, partial, 'test', redo=True)
         bad = json.loads(json.dumps(good))
         bad['protocols'][0]['details'][0]['value'] = '900 mg'
         with self.assertRaisesRegex(ValueError, 'not present'):
-            structure.submit_protocol(self.con, self.pid, bad, 'test')
+            structure.submit_protocol(self.con, self.pid, bad, 'test', redo=True)
         bad = json.loads(json.dumps(good))
         bad['protocols'][0]['steps'].reverse()
         with self.assertRaisesRegex(ValueError, 'preserve'):
-            structure.submit_protocol(self.con, self.pid, bad, 'test')
+            structure.submit_protocol(self.con, self.pid, bad, 'test', redo=True)
         good['protocols'][0]['steps'].pop()
         good.update({k: structure.prepare_protocol(self.pid)[k] for k in ('source_sha256', 'revision_of')})
-        r = structure.submit_protocol(self.con, self.pid, good, 'test')
+        r = structure.submit_protocol(self.con, self.pid, good, 'test', redo=True)
         self.assertFalse(r['ok'])
         self.assertEqual(r['coverage_missing'], [b['sentence_id']])
 
@@ -310,10 +344,10 @@ class Demo3Tests(unittest.TestCase):
                  'answers': {k: {'text': None, 'reason': 'Not supplied.'} for k in structure.WH}}
         self.assertTrue(structure.submit_profile(self.con, self.pid, reply, 'test')['ok'])
         with self.assertRaisesRegex(ValueError, 'Profile changed'):
-            structure.submit_profile(self.con, self.pid, reply, 'stale-agent')
+            structure.submit_profile(self.con, self.pid, reply, 'stale-agent', redo=True)
         reply['source_sha256'] = 'stale'
         with self.assertRaisesRegex(ValueError, 'Source changed'):
-            structure.submit_profile(self.con, self.pid, reply, 'stale-agent')
+            structure.submit_profile(self.con, self.pid, reply, 'stale-agent', redo=True)
 
     def test_dynamic_outputs_detect_deleted_artifacts(self):
         source = self.root / 'dynamic-input'
@@ -352,6 +386,99 @@ class Demo3Tests(unittest.TestCase):
         r = pipeline.run(self.con, config.load(), 'one', 'analyze', say=lambda *x: None)
         self.assertEqual(r[0]['status'], 'waiting')
         self.assertFalse((self.folder / 'evidence.jsonl').exists())
+
+    # ---- NP.2 (docs/plan/NP-new-paper.md "Chỗ hỏng" of paper A)
+
+    def _mcp(self, name, args):
+        out = mcp_server.handle(self.con, config.load(), {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call',
+                                                          'params': {'name': name, 'arguments': args}})
+        self.assertFalse(out['result']['isError'], out)
+        return json.loads(out['result']['content'][0]['text'])
+
+    def test_finish_analysis_names_the_profiles_still_waiting(self):
+        db.write_json(self.folder / 'metadata.json', {**db.read_json(self.folder / 'metadata.json'),
+                                                      'note_name': 'Test 2026 - Artificial test example'})  # as ingest sets it
+        self._mcp('add_units', {'paper_id': self.pid, 'units': [{
+            'unit_type': 'method_detail', 'sentence_ids': ['S0003'], 'statement': 'The example protocol used 5 mg for 2 hours.',
+            'terms': {'methods': ['Example protocol']}}]})
+        self._mcp('skip_sentences', {'paper_id': self.pid, 'skipped': [
+            {'sentence_id': f'S000{n}', 'reason': 'fixture'} for n in (1, 2, 4, 5, 6)]})
+        r = self._mcp('finish_analysis', {'paper_id': self.pid, 'analyst': 'test', 'classification': 'CORE',
+                                          'classification_reason': 'Fixture.', 'evidence_type': 'primary_research'})
+        self.assertEqual(r['status'], 'done', r)
+        self.assertNotIn('Nothing else to do', r['next_step'])
+        self.assertIn('get_section_profile', r['next_step'])
+        self.assertIn('get_protocol_profile', r['next_step'])
+        again = self._mcp('submit_analysis', {'paper_id': self.pid, 'submission': evidence.export_submission(self.pid)})
+        self.assertEqual((again['status'], again['errors'][0]['code']), ('refused', 'accepted_final'), again)  # loop stop
+        self.assertEqual(evidence.status(self.pid)['status'], 'done')  # nothing written
+        db.write_json(evidence._state_path(self.pid), {**evidence.status(self.pid), 'flags': [{'code': 'V14'}]})  # drift: stale
+        again = self._mcp('submit_analysis', {'paper_id': self.pid, 'submission': evidence.export_submission(self.pid)})
+        self.assertEqual(again['status'], 'done', again)
+        self.assertIn('get_section_profile', again['next_step'])  # the sibling route says the same
+        import contextlib, io  # review NP.2: and so does the CLI repair route (export-analysis -> submit-analysis)
+        import kb
+        from types import SimpleNamespace
+        draft = self.root / 'draft.json'
+        draft.write_text(json.dumps(evidence.export_submission(self.pid)), encoding='utf-8')
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            kb.cmd_submit_analysis(SimpleNamespace(paper_id=self.pid, file=str(draft), dry_run=False, redo=True), config.load(), self.con)
+        self.assertIn('get_protocol_profile', json.loads(out.getvalue())['next_step'])
+
+    def test_profile_tools_answer_without_the_whole_paper_inventory(self):
+        got = self._mcp('get_section_profile', {'paper_id': self.pid})
+        self.assertEqual(set(got['inventory']), {'introduction_wh'})
+        a, b = self.rows[2:4]
+        reply = {k: structure.prepare_protocol(self.pid)[k] for k in ('source_sha256', 'revision_of')}
+        reply['protocols'] = [{'name': 'example protocol', 'sentence_ids': [a['sentence_id']], 'details': [],
+                               'steps': [{'sentence_ids': [a['sentence_id']]}, {'sentence_ids': [b['sentence_id']]}]}]
+        r = self._mcp('submit_protocol_profile', {'paper_id': self.pid, 'reply': reply})
+        self.assertTrue(r['ok'])
+        self.assertEqual(r['protocols'], 1)
+        self.assertNotIn(b['text'], json.dumps(r, ensure_ascii=False))
+
+    def test_enrichment_reply_format_names_every_field_key(self):
+        from kbsys import agent_tasks, relations
+        how = agent_tasks.get_task(self.con, 'enrichment', self.pid, 'one')['reply_format']
+        for fields in relations.FIELDS.values():
+            for field in fields:
+                self.assertIn(f'"{field}"', how)
+
+    def test_pending_papers_never_offer_a_review_paper_the_submit_refuses(self):
+        """Review 3e9b289: a review paper is final (fix_limit) but list_pending_papers still sent the agent to analyse it."""
+        for status, listed in (('needs_fix', True), ('review', False), ('done', False)):
+            db.write_json(evidence._state_path(self.pid), {'status': status, 'attempt': 3})
+            rows = self._mcp('list_pending_papers', {'vault': 'one'})
+            self.assertEqual(any(r['paper_id'] == self.pid for r in rows), listed, status)
+
+    def test_an_ai_task_without_progress_stops_after_one_fix_round(self):
+        from kbsys import agent_tasks  # loop stop (researcher 2026-12-14): no paper units to enrich, so nothing changes
+        for _ in range(workflow.FIX_LIMIT):
+            self.assertFalse(agent_tasks.submit_task(self.con, 'enrichment', self.pid, 'one', {})['ok'])
+        with patch.object(agent_tasks, '_submit_task', side_effect=AssertionError('ran past the limit')), \
+                self.assertRaisesRegex(workflow.Refused, 'fix_limit'):
+            agent_tasks.submit_task(self.con, 'enrichment', self.pid, 'one', {})
+
+    def test_a_code_change_does_not_rerun_a_done_paper_stage(self):
+        code = self.root / 'scripts' / 'kbsys' / 'quality.py'
+        code.parent.mkdir(parents=True)
+        code.write_text('# v1\n', encoding='utf-8')
+        say = lambda *x: None
+        self.assertEqual(pipeline.run(self.con, config.load(), 'one', 'quality', say=say)[0]['status'], 'done')
+        code.write_text('# v2\n', encoding='utf-8')
+        self.assertTrue(pipeline.run(self.con, config.load(), 'one', 'quality', say=say)[0]['cache_hit'])
+        rows = list(db.read_jsonl(self.folder / 'sentences.jsonl'))
+        rows[0]['text'] += ' Changed.'
+        db.write_jsonl(self.folder / 'sentences.jsonl', rows)  # the paper's own input still reruns it
+        self.assertFalse(pipeline.run(self.con, config.load(), 'one', 'quality', say=say)[0]['cache_hit'])
+
+    def test_mcp_calls_on_a_paper_are_counted_in_analysis_usage(self):
+        from kbsys import analysis_runner
+        self._mcp('read_paper', {'paper_id': self.pid})
+        report = analysis_runner.usage_report(self.pid)
+        self.assertEqual(report['calls_by_stage'], {'mcp:read_paper': 1})
+        self.assertGreater(report['output_chars'], 0)
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

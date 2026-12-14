@@ -50,3 +50,13 @@ plugins:
         diamond: [result]
         star6: [conflict]
         hexagon: [moc]
+  # Official Obsidian plugin (researcher approval 2026-11-09, second-brain intake: Notion, Evernote, Keep, OneNote, ...).
+  # Release files built by GitHub Actions from tag 3.1.16 (source scanned 143eaea). It acts only when the researcher
+  # starts an import; API importers (Notion, Airtable, OneNote) use the researcher's own tokens. No default settings.
+  obsidian-importer:
+    repo: obsidianmd/obsidian-importer
+    version: "3.1.16"
+    files:
+      main.js: 71a824f4007a82eb140361efea11a9c2020a8c785366bd2fe2a36e64d75b1211
+      manifest.json: 31902a5cfd7eb969c3ae103fea5081c6a22ac379c569e3747691fcd366a37a90
+      styles.css: d774395b9d4e81f28374496d0a327a67a6ebe47ae305b45aaf1ab102f46aa9dd

@@ -3,7 +3,11 @@ the brainstorm toolset, the memory (remember / get_answer_rules), the `kb.py too
 import contextlib
 import io
 import json
+import os
+import shutil
+import subprocess
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -151,8 +155,9 @@ class AskIndexTests(BrainstormBase):
         self.assertEqual([e['n'] for e in index['index']], list(range(1, full['items_found'] + 1)))
         for key in ('prompts', 'links', 'items'):
             self.assertNotIn(key, index)
-        for key in ('items_found', 'not_found', 'not_found_message', 'overview', 'scope_note', 'answer_protocol'):
+        for key in ('items_found', 'not_found', 'not_found_message', 'overview', 'scope_note', 'answer_rules'):
             self.assertEqual(index[key], full[key])
+        self.assertNotIn('answer_protocol', full)   # B1 2026-11-17: the ~14 KB protocol comes once from get_answer_rules
         self.assertEqual(self.ask_prepare(index=True, offset=1)['index'][0]['n'], 2)
         two = self.ask_prepare(numbers=[2])
         self.assertEqual((two['items_digest'], [i['n'] for i in two['items']], [l['n'] for l in two['links']]), (full['items_digest'], [2], [2]))
@@ -350,6 +355,161 @@ class SetupTests(BrainstormBase):
             self.assertIn('"brainstorm"', printed.split('== codex')[1].split('== gemini')[0])
             mcp_setup.install('claude-desktop')
             self.assertEqual(entry('claude-desktop')[-2:], ['mcp', '--memory'])
+
+    def test_reinstall_from_moved_folder_replaces_path_and_keeps_one_backup(self):
+        paths = {'claude-desktop': self.root / 'desktop.json', 'codex': self.root / 'codex.toml',
+                 'gemini-cli': self.root / 'g' / 'gemini.json', 'cursor': self.root / 'c' / 'cursor.json'}
+        paths['codex'].write_text('model = "x"\n\n[mcp_servers.biomedical-kb]\ncommand = "old"\n\n'
+                                  '[mcp_servers.biomedical-kb.env]\nA = "1"\n\n[other]\nk = 1\n', encoding='utf-8')
+        with patch.object(mcp_setup, 'config_paths', return_value=paths):
+            for root in (self.root / 'a', self.root / 'b', self.root / 'b'):
+                with patch.object(mcp_setup.config, 'ROOT', root):
+                    last = [mcp_setup.install(client).get('note') for client in ('claude-desktop', 'codex')]
+        self.assertEqual(last, ['unchanged', 'unchanged'])   # same folder again: nothing rewritten
+        args = json.loads(paths['claude-desktop'].read_text(encoding='utf-8'))['mcpServers'][mcp_setup.NAME]['args']
+        self.assertTrue(args[0].startswith(str(self.root / 'b')))
+        codex = paths['codex'].read_text(encoding='utf-8')
+        self.assertEqual(codex.count('[mcp_servers.biomedical-kb'), 1)
+        self.assertNotIn('"old"', codex)
+        self.assertNotIn(json.dumps(str(self.root / 'a'))[1:-1], codex)   # TOML holds JSON-escaped paths
+        self.assertIn(json.dumps(str(self.root / 'b'))[1:-1], codex)
+        self.assertIn('[other]\nk = 1', codex)
+        self.assertIn('model = "x"', codex)
+        self.assertEqual(sorted(p.name for p in self.root.glob('*.bak*')), ['codex.toml.bak', 'desktop.json.bak'])
+
+    def test_claude_desktop_dir_follows_the_data_folder_the_app_reads(self):
+        local = self.root / 'Local'
+        (local / 'Packages/Claude_x/LocalCache/Roaming/Claude').mkdir(parents=True)
+        (local / 'Packages/Claude_x/LocalCache/Roaming/Claude/.user-data-left.claude_x').write_text('')
+        with patch.dict('os.environ', {'LOCALAPPDATA': str(local), 'APPDATA': str(self.root / 'Roaming')}), \
+                patch.object(mcp_setup.os, 'name', 'nt'):
+            self.assertEqual(mcp_setup._claude_desktop_dir(self.root), self.root / 'Roaming' / 'Claude')
+            (local / 'Claude-Data/claude_x').mkdir(parents=True)
+            (local / 'Claude-Data/claude_x/config.json').write_text('{}')
+            self.assertEqual(mcp_setup._claude_desktop_dir(self.root), local / 'Claude-Data' / 'claude_x')
+
+    def test_codex_old_section_is_found_whatever_its_header_or_file_looks_like(self):
+        path = self.root / 'codex.toml'
+        paths = {'claude-desktop': self.root / 'd.json', 'codex': path, 'gemini-cli': self.root / 'g.json', 'cursor': self.root / 'c.json'}
+        head = '[mcp_servers.biomedical-kb]'
+        cases = {   # a duplicate table would make Codex refuse the whole file
+            'header comment': f'a = 1\n\n{head}  # mine\ncommand = "old"\n\n[o]\nk = 1\n',
+            'header ends the file': f'a = 1\n\n{head}',
+            'BOM': f'﻿{head}\ncommand = "old"\n',
+            'CRLF': f'a = 1\r\n\r\n{head}\r\ncommand = "old"\r\n\r\n[o]\r\nk = 1\r\n',
+            'similar name kept': f'[mcp_servers.biomedical-kb2]\ncommand = "keep"\n\n{head}\ncommand = "old"',
+            'indented header': f'a = 1\n\n  {head}\ncommand = "old"\n',
+            'quoted name': f'a = 1\n\n[mcp_servers."biomedical-kb"]\ncommand = "old"\n\n[o]\nk = 1\n',
+            'next comment kept': f'{head}\ncommand = "old"\n\n# about o\n[o]\nk = 1\n',
+        }
+        with patch.object(mcp_setup, 'config_paths', return_value=paths):
+            for name, text in cases.items():
+                with self.subTest(name):
+                    path.write_bytes(text.encode('utf-8'))
+                    mcp_setup.install('codex')
+                    new = path.read_text(encoding='utf-8')
+                    self.assertEqual(new.count(head), 1)
+                    self.assertNotIn('"old"', new)
+                    self.assertEqual(mcp_setup.install('codex').get('note'), 'unchanged')
+                    self.assertEqual(path.read_text(encoding='utf-8'), new)
+                    for kept in ('[o]\nk = 1', '# about o', 'biomedical-kb2]\ncommand = "keep"', 'a = 1'):
+                        if kept in text.replace('\r\n', '\n'):
+                            self.assertIn(kept, new)
+
+    def test_one_table_row_drives_menu_install_and_report(self):
+        extra = ('new-app', 'New App', lambda home: home / 'new.json', 'servers', False)   # a future app = one row
+        paths = {'claude-desktop': self.root / 'd.json', 'codex': self.root / 'c.toml', 'gemini-cli': self.root / 'g.json',
+                 'cursor': self.root / 'cu.json', 'new-app': self.root / 'n.json'}
+        with patch.object(mcp_setup, 'CLIENTS', mcp_setup.CLIENTS + (extra,)), \
+                patch.object(mcp_setup, 'config_paths', return_value=paths):
+            menu = [(n, row[0]) for n, row in mcp_setup._menu()]
+            self.assertEqual(menu, [(1, 'claude-desktop'), (2, 'codex'), (3, 'gemini-cli'), (4, 'cursor'), (5, 'new-app')])
+            for number, name in menu:
+                self.assertEqual(mcp_setup.install(f' {number} ')['client'], name)   # the .bat passes the typed text
+            for name, _, file, key, memory in mcp_setup.CLIENTS:
+                if file and paths[name].suffix == '.json':
+                    args = json.loads(paths[name].read_text(encoding='utf-8'))[key][mcp_setup.NAME]['args']
+                    self.assertEqual('--memory' in args, memory, name)
+            self.assertIn('[mcp_servers.biomedical-kb]', paths['codex'].read_text(encoding='utf-8'))
+            self.assertEqual([mcp_setup.install(x).get('note') for x in ('Gemini CLI', 'cursor')], ['unchanged'] * 2)
+            for wrong in ('6', '0', 'claude-code', ''):   # claude-code is set up by its printed command
+                with self.subTest(wrong), self.assertRaisesRegex(ValueError, '1 = Claude Desktop'):
+                    mcp_setup.install(wrong)
+            report = mcp_setup.report_text()
+            self.assertLess(report.index('== cursor'), report.index('== new-app'))
+            self.assertLess(report.index('== new-app'), report.index('== generic'))
+            self.assertIn('5 = New App', report)
+            self.assertTrue(mcp_setup.snippets()['claude-code']['run'].startswith('claude mcp add --scope user biomedical-kb '))
+            self.assertIn('claude mcp remove --scope user biomedical-kb', report)
+        bat = (Path(kb.__file__).resolve().parents[1] / '2 - Ket noi AI (MCP).bat').read_text(encoding='ascii')
+        self.assertIn('mcp-config --menu', bat)   # the menu comes from kb.py, never a list in the .bat
+        for name, label, *_ in mcp_setup.CLIENTS:
+            self.assertNotIn(name, bat)
+            self.assertNotIn(label, bat)
+
+    @unittest.skipUnless(os.name == 'nt', 'cmd.exe')
+    def test_mcp_bat_opens_from_any_folder_name(self):
+        src = Path(kb.__file__).resolve().parents[1] / '2 - Ket noi AI (MCP).bat'
+        self.assertNotIn(b'set /p', src.read_bytes().lower())   # cmd never parses typed text: `mcp-config --menu` asks
+        for bat in src.parent.glob('*.bat'):   # `cd /d` refuses a network-share folder ("UNC paths ... not supported")
+            self.assertIn(b'pushd "%~dp0"', bat.read_bytes(), bat.name)
+        folder = self.root / 'Thư mục (2) & 100% ^!'
+        folder.mkdir()
+        shutil.copy(src, folder)
+        run = subprocess.run(f'cmd /d /c ""{folder / src.name}""', capture_output=True, stdin=subprocess.DEVNULL,
+                             creationflags=subprocess.CREATE_NO_WINDOW, timeout=60)   # as a double-click runs it
+        out = (run.stdout + run.stderr).decode('utf-8', 'replace')
+        self.assertEqual(run.returncode, 1, out)   # no .venv there: the "install first" text, not ". was unexpected"
+        self.assertIn('Chua cai dat', out)
+
+    def test_menu_takes_any_typed_answer_and_paths_from_any_folder_read_back(self):
+        target = self.root / 'Thư mục (2) & 100%' / 'app config.json'
+        target.parent.mkdir()
+        paths = {'claude-desktop': self.root / 'd.json', 'codex': self.root / 'c.toml', 'gemini-cli': self.root / 'g.json',
+                 'cursor': self.root / 'cu.json'}
+        cases = [(['1', ' k ', f' "{target}" '], str(target)),   # a path dragged into the console comes quoted
+                 (['', '"1"'], str(paths['claude-desktop'])), ([' 2 ', '', ''], None), (['', 'K', ''], None)]
+        with patch.object(mcp_setup, 'config_paths', return_value=paths):
+            for typed, file in cases:
+                answers = iter(typed)
+                with self.subTest(typed), contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual((mcp_setup.menu(lambda prompt: next(answers)) or {}).get('file'), file)
+        self.assertEqual(json.loads(target.read_text(encoding='utf-8'))['mcpServers'][mcp_setup.NAME]['args'][-2:],
+                         ['--tools', 'brainstorm'])
+        root = Path('X:/tmp/Nguyễn Văn A/Thư mục (2) & 100% ^!/R&D 😀')   # an emoji made a \ud83d escape: bad TOML
+        with patch.object(mcp_setup.config, 'ROOT', root):
+            codex = tomllib.loads(mcp_setup.snippets()['codex']['add'])['mcp_servers'][mcp_setup.NAME]
+        self.assertEqual(codex['args'][0], str(root / 'scripts' / 'kb.py'))
+
+    def test_install_file_merges_any_json_config_and_never_writes_memory(self):
+        path = self.root / 'other.json'
+        path.write_text('{"theme": "dark", "mcpServers": {"x": {"command": "y"}}}', encoding='utf-8')
+        argv = ['kb.py', 'mcp-config', '--install-file', str(path), '--tools', 'brainstorm']
+        with patch('sys.argv', argv), patch.object(kb.config, 'load', return_value={}), patch.object(kb.db, 'connect'), \
+                contextlib.redirect_stdout(io.StringIO()) as shown:
+            kb.main()
+        self.assertEqual(json.loads(shown.getvalue())['backup'], str(path) + '.bak')
+        data = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual((data['theme'], data['mcpServers']['x']), ('dark', {'command': 'y'}))
+        self.assertEqual(data['mcpServers'][mcp_setup.NAME]['args'][-3:], ['mcp', '--tools', 'brainstorm'])
+        self.assertEqual(mcp_setup.install_file(path, 'brainstorm').get('note'), 'unchanged')
+        mcp_setup.install_file(path)
+        self.assertNotIn('--memory', path.read_text(encoding='utf-8'))
+        new = self.root / 'new.json'   # an app with no config file yet: created
+        self.assertIsNone(mcp_setup.install_file(new)['backup'])
+        self.assertIn(mcp_setup.NAME, json.loads(new.read_text(encoding='utf-8'))['mcpServers'])
+        (self.root / 'blank.json').write_text(' \n', encoding='utf-8')   # an "empty" file saved by Notepad
+        mcp_setup.install_file(self.root / 'blank.json')
+        self.assertIn(mcp_setup.NAME, json.loads((self.root / 'blank.json').read_text(encoding='utf-8'))['mcpServers'])
+        (self.root / 'bad.json').write_text('{"mcpServers": ', encoding='utf-8')
+        for wrong in (self.root / 'no-such-folder' / 'mcp.json', self.root, self.root / 'bad.json'):
+            with self.subTest(str(wrong)), self.assertRaises(ValueError):
+                mcp_setup.install_file(wrong)
+        self.assertEqual((self.root / 'bad.json').read_text(encoding='utf-8'), '{"mcpServers": ')
+        self.assertFalse((self.root / 'no-such-folder').exists())
+        with patch('sys.argv', ['kb.py', 'mcp-config', '--install', '1', '--install-file', str(path)]), \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            kb.main()   # one target per run
 
 
 if __name__ == '__main__':

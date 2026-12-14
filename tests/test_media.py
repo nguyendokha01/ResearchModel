@@ -17,6 +17,7 @@ class MediaTests(unittest.TestCase):
         self.paths = patch.multiple(config, ROOT=self.root, STORE=self.root / "store",
                                     PAPERS_DIR=self.root / "store/papers", LOGS_DIR=self.root / "logs")
         self.paths.start()
+        media._LEGACY_MEMO.clear()
         self.folder = db.paper_dir("paper")
         self.folder.mkdir(parents=True)
         self.pdf = self.root / "original.pdf"
@@ -155,6 +156,23 @@ class MediaTests(unittest.TestCase):
         self.assertEqual((self.folder / "media_manifest.json").read_bytes(), before)
         self.assertTrue(media.crop_path(self.folder, first["bundles"][0]["crop"]["path"]).exists())
         self.assertFalse(self.build()["cache_hit"])
+
+    def test_briefly_locked_stage_folder_is_published_on_a_later_try(self):
+        # review SX.4: the media stage folder is renamed like tier1's crop stage (9f17942); a Windows lock for a
+        # moment (WinError 5) must be retried here too, not fail `reextract`'s media rebuild or `build-media`
+        self.assertTrue(str(config.STORE).startswith(tempfile.gettempdir()))
+        real, locked = media.os.replace, []
+
+        def replace(src, dst):
+            if Path(src).name.startswith(".media-stage-") and not locked:
+                locked.append(src)
+                raise PermissionError(5, "Access is denied")
+            return real(src, dst)
+
+        with patch.object(media.os, "replace", side_effect=replace), patch("time.sleep"):
+            manifest = self.build()
+        self.assertEqual(len(locked), 1)
+        self.assertTrue(media.crop_path(self.folder, manifest["bundles"][0]["crop"]["path"]).is_file())
 
     def test_render_failure_and_midbuild_source_change_do_not_publish(self):
         first = self.build()
@@ -295,6 +313,36 @@ class MediaTests(unittest.TestCase):
         self.assertEqual(read["crop"]["status"], "missing")
         self.assertEqual(before, {p.relative_to(self.folder): p.read_bytes() for p in self.folder.rglob("*") if p.is_file()})
 
+    def test_stale_manifest_fallback_is_memoised_per_input_set_and_returns_copies(self):
+        self.build()
+        rows = [dict(r) for r in self.rows]
+        db.write_jsonl(self.folder / "evidence.jsonl", [  # stale manifest: inputs changed after build
+            {"unit_id": "paper:E0001", "unit_type": "result", "status": "ok", "sentence_ids": ["paper:S0001"],
+             "outcome": {"source_objects": ["T1"], "value_source": "figure_only", "note": "grown"}}])
+        media._LEGACY_MEMO.clear()
+        with patch.object(media, "build", wraps=media.build) as spy:
+            first = media.bundles("paper", object_ids=["F1"])
+            first[0]["crop_url"] = "mutated"
+            first[0]["caption"][0]["text"] = "mutated"
+            second = media.bundles("paper", object_ids=["F1"])
+            self.assertEqual(spy.call_count, 1)  # (a) one PDF parse for two reads
+            self.assertNotIn("crop_url", second[0])  # (c) caller mutation does not leak
+            self.assertEqual(second[0]["caption"][0]["text"], rows[1]["text"])
+            db.write_jsonl(self.folder / "evidence.jsonl", [
+                {"unit_id": "paper:E0001", "unit_type": "result", "status": "ok", "sentence_ids": ["paper:S0001"],
+                 "outcome": {"source_objects": ["T1"], "value_source": "figure_only", "note": "grown again, longer"}}])
+            media.bundles("paper", object_ids=["F1"])
+            self.assertEqual(spy.call_count, 2)  # (b) changed input rebuilds
+
+    def test_stale_manifest_memo_reports_a_crop_deleted_after_the_first_read(self):
+        first = self.build()
+        db.write_jsonl(self.folder / "evidence.jsonl", [  # stale manifest: the memoised fallback serves reads
+            {"unit_id": "paper:E0001", "unit_type": "result", "status": "ok", "sentence_ids": ["paper:S0001"],
+             "outcome": {"source_objects": ["T1"], "value_source": "figure_only", "note": "grown"}}])
+        self.assertEqual(media.bundles("paper", object_ids=["F1"])[0]["crop"]["status"], "available")
+        media.crop_path(self.folder, first["bundles"][0]["crop"]["path"]).unlink()
+        self.assertEqual(media.bundles("paper", object_ids=["F1"])[0]["crop"]["status"], "missing")
+
     def test_unresolved_mentioned_and_unit_object_placeholder_preserves_context(self):
         self.rows[0]["mentions"].append("paper:T3")
         db.write_jsonl(self.folder / "sentences.jsonl", self.rows)
@@ -405,6 +453,7 @@ class FigureCropExpansionTests(unittest.TestCase):
         self.paths = patch.multiple(config, ROOT=self.root, STORE=self.root / "store",
                                     PAPERS_DIR=self.root / "store/papers", LOGS_DIR=self.root / "logs")
         self.paths.start()
+        media._LEGACY_MEMO.clear()
         self.folder = db.paper_dir("paper")
         self.folder.mkdir(parents=True)
         self.pdf = self.root / "original.pdf"

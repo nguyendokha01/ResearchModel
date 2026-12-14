@@ -37,9 +37,9 @@ hồ sơ đầy đủ cần AI nộp qua MCP.
 
 Hai cách, dùng một hoặc cả hai:
 
-- **Ứng dụng AI qua MCP** (khuyên dùng khi chia sẻ): bấm `2 - Ket noi AI (MCP).bat`, chọn ứng dụng, khởi động lại ứng dụng đó. Ở
-  bước phân tích trang Thư viện hiện sẵn câu để nhắn cho ứng dụng AI. Ứng dụng dùng tài khoản của chính bạn; mọi thứ nó nộp vẫn
-  qua cùng bộ kiểm tra. Chi tiết: `docs/AI_ANALYSIS_GUIDE.md`.
+- **Ứng dụng AI qua MCP** (khuyên dùng khi chia sẻ): bấm `2 - Ket noi AI (MCP).bat`, chọn 2 (cả phân tích bài mới; 1 = chỉ hỏi
+  đáp), chọn ứng dụng, khởi động lại ứng dụng đó. Chuyển thư mục đi chỗ khác thì bấm lại file này (ứng dụng nhớ đường dẫn cũ). Ở bước phân tích trang Thư viện hiện sẵn câu để nhắn cho ứng dụng AI.
+  Ứng dụng dùng tài khoản của chính bạn; mọi thứ nó nộp vẫn qua cùng bộ kiểm tra. Chi tiết: `docs/AI_ANALYSIS_GUIDE.md`.
 - **Phần mềm tự gọi AI:** sửa `provider` trong `config/ai.yaml`: `ollama` (miễn phí, chạy trên máy), `anthropic`, `gemini`, `deepseek`,
   `openrouter`, `openai_compatible`, `codex_cli` (Codex đã đăng nhập ChatGPT trên máy), hoặc `command` (lệnh AI bất kỳ, ví dụ
   `["claude", "-p"]`). Key đặt trong `config/secrets.yaml` (ví dụ `gemini_api_key: ...`; file này không bao giờ vào git hay gói chia

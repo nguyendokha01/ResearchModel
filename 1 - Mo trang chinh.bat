@@ -1,6 +1,6 @@
 @echo off
 chcp 65001 >nul
-cd /d "%~dp0"
+pushd "%~dp0"
 set PYTHONUTF8=1
 rem Lan dau: tu tao moi truong Python (.venv) va cai thu vien. Cac lan sau mo thang trang chinh.
 if not exist ".venv\Scripts\python.exe" (

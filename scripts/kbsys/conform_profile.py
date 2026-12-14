@@ -35,7 +35,6 @@ ABSENCE_CLAIM = re.compile(
     r"\bin\s+the\s+(?:scientific\s+|published\s+)?literature\b|\b(?:does|do|did)\s+not\s+exist\b|\bnever\s+(?:been\s+)?(?:studied|reported|investigated|described|performed)\b"
     r"|\bno\s+(?:\w+\s+)?(?:protocols?|stud(?:y|ies)|research|publications?)\s+(?:exists?|existed|(?:has|have)\s+been\s+(?:reported|published|performed))\b", re.I)
 STORED = (("profile", "section_profile.json"), ("protocol", "protocol_profile.json"), ("overview", "paper_overview.json"))  # Paper attribute, file
-NAME_NUMBER = figure_reading._NAME_NUMBER  # digits inside a name (SIRT2/5/6, Tuj-1, 5,6-dihydro) are not a quantity
 READING_TEXT_KEYS = ("caption", "caption_sentences", "mention_sentences", "sentences", "text_sentences")  # a reading never carries these
 
 
@@ -587,6 +586,13 @@ def inconsistency_is_shown_everywhere(store, warnings=figure_reading.sentence_wa
             vault._data.pop("notes", None)
 
 
+def _read_crop(paper, reading):
+    """The crop file the reading was made from: `provenance.crop_path` (stored absolute), read from its crops/ part inside
+    this paper's folder, so a store that moved (demo3/ -> demo3/research/, a release copy) still finds the same file."""
+    parts = re.split(r"[\\/]", (reading.get("provenance") or {}).get("crop_path") or "")
+    return paper.folder.joinpath(*parts[parts.index("crops"):]) if "crops" in parts and paper.folder else None
+
+
 @check("FG-04", "store")
 def stale_readings_are_labelled(store, load=figure_reading.load):
     """Data: a stored reading whose crop file (provenance.crop_path) or cited sentence texts no longer match its hashes is stale, and
@@ -595,7 +601,8 @@ def stale_readings_are_labelled(store, load=figure_reading.load):
     for paper_id in store.paper_ids:
         paper = store.paper(paper_id)
         for local, reading in _readings(paper):
-            why = (["crop"] if media._hash((reading.get("provenance") or {}).get("crop_path") or "") != reading.get("crop_sha256") else []) + (
+            crop = _read_crop(paper, reading)
+            why = (["crop"] if (media._hash(crop) if crop else None) != reading.get("crop_sha256") else []) + (
                 ["cited text"] if _text_changed(paper, reading) else [])
             if why:
                 with _at(store.root):
@@ -629,9 +636,10 @@ def _summary_numbers(paper, reading):
     panels = [p for p in reading.get("panels") or () if isinstance(p, dict)]
     shown = cited + [str(p.get(k) or "") for p in panels for k in ("measure", "unit", "groups")] + [
         str(v.get(k)) for p in panels for v in p.get("values") or () if isinstance(v, dict) for k in ("value", "error", "n", "group") if v.get(k) is not None]
+    marks = [m for p in panels if isinstance(p.get("significance_marks"), list) for m in p["significance_marks"]]  # a printed mark ("P=0.009") is a panel value
+    shown += [f"{m.get('mark') or ''} {m.get('legend_meaning') or ''}" if isinstance(m, dict) else str(m) for m in marks]
     known = {n for text in shown for n, _ in figure_reading._number_tokens(text)}
-    claims = NAME_NUMBER.sub(" ", figure_reading._LABEL.sub(" ", summary["text"]))
-    return {n for n, _ in figure_reading._number_tokens(claims)} - known
+    return {n for n, _ in figure_reading._claim_numbers(summary["text"])} - known  # the product's rule, one copy
 
 
 @check("FG-05", "store")
@@ -661,7 +669,8 @@ def reading_never_replaces_the_source(store, submit=figure_reading.submit):
         if not stored or any(key in stored for key in READING_TEXT_KEYS):
             yield "probe: the stored reading is missing or carries source text"
         try:
-            submit(pid, "F1", _good_reading(caption_consistency=[{"claim_sentence_id": f"{PID}:S0002", "status": "consistent", "note": "Panel A shows 91 cells."}]), "probe")
+            submit(pid, "F1", _good_reading(caption_consistency=[{"claim_sentence_id": f"{PID}:S0002", "status": "consistent", "note": "Panel A shows 91 cells."}]), "probe",
+                   redo=True)  # the validator, not the accepted-is-final stop, must refuse it
             yield "probe: a note with a number read from nowhere was stored"
         except ValueError:
             pass

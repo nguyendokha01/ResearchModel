@@ -114,6 +114,34 @@ class NodeCardTests(unittest.TestCase):
         card = node_cards.load("v", "local:eg")
         self.assertEqual(card["quotes"]["p:S0001"]["text"], "Ethylene glycol (EG) may increase survival by 10%.")
 
+    def test_accepted_card_is_final_and_a_failed_submit_keeps_it(self):
+        reply = self.good_reply()
+        self.assertTrue(node_cards.submit(self.con, "v", "EG", reply, "tester")["ok"])
+        changed = copy.deepcopy(reply)
+        changed["fields"]["definition"]["text"] = "EG may increase survival."
+        bad = copy.deepcopy(reply)
+        bad["fields"]["definition"]["sentence_ids"] = ["p:S9999"]
+        for other in (changed, bad):
+            result = node_cards.submit(self.con, "v", "EG", other, "tester")
+            self.assertEqual((result["ok"], result["status"]), (False, "refused"))
+            self.assertEqual(result["problems"][0]["code"], "accepted_card_final")
+        self.assertEqual(node_cards.load("v", "local:eg")["fields"]["definition"]["text"],
+                         reply["fields"]["definition"]["text"])
+        self.assertTrue(node_cards.submit(self.con, "v", "EG", changed, "researcher", redo=True)["ok"])
+        self.assertEqual(node_cards.load("v", "local:eg")["fields"]["definition"]["text"], "EG may increase survival.")
+        self.assertFalse(node_cards.submit(self.con, "v", "EG", bad, "researcher", redo=True)["ok"])
+        self.assertIsNotNone(node_cards.load("v", "local:eg"))  # even with redo, a failed submit keeps the card
+
+    def test_one_fix_round_then_the_node_is_an_exception(self):
+        bad = self.good_reply()
+        bad["fields"]["definition"]["sentence_ids"] = ["p:S9999"]
+        for _ in range(node_cards.FIX_LIMIT):
+            self.assertEqual(node_cards.submit(self.con, "v", "EG", bad, "tester")["status"], "needs_fix")
+        result = node_cards.submit(self.con, "v", "EG", self.good_reply(), "tester")
+        self.assertEqual((result["status"], result["problems"][0]["code"]), ("refused", "fix_limit"))
+        self.assertIsNone(node_cards.load("v", "local:eg"))
+        self.assertTrue(node_cards.submit(self.con, "v", "EG", self.good_reply(), "researcher", redo=True)["ok"])
+
     def test_capped_task_card_is_current_right_after_submit(self):
         folder = db.paper_dir("p")  # a second unit on a methods sentence: the 1-sentence task keeps S0001 and drops it
         db.write_jsonl(folder / "evidence.jsonl", list(db.read_jsonl(folder / "evidence.jsonl")) + [
@@ -147,8 +175,18 @@ class NodeCardTests(unittest.TestCase):
         reply["fields"]["definition"]["sentence_ids"] = ["p:S9999"]
         self.assertFalse(node_cards.submit(self.con, "v", "EG", reply, "tester")["ok"])
 
-    def assert_rejected(self, reply, code):
-        result = node_cards.submit(self.con, "v", "EG", reply, "tester")
+    def test_run_refuses_before_any_paid_call(self):
+        from kbsys import analysis_transport
+        reply = self.good_reply()
+        self.assertTrue(node_cards.submit(self.con, "v", "EG", reply, "t")["ok"])
+        with patch.object(analysis_transport, "provider_settings", return_value={"provider": "x"}), \
+                patch.object(analysis_transport, "logged_call", return_value=(json.dumps(reply), {})) as call:
+            result = node_cards.run(self.con, "v", "EG")
+        self.assertEqual((result["status"], result["problems"][0]["code"]), ("refused", "accepted_card_final"))
+        call.assert_not_called()
+
+    def assert_rejected(self, reply, code):  # validator codes; redo keeps the fix limit out of these checks
+        result = node_cards.submit(self.con, "v", "EG", reply, "tester", redo=True)
         self.assertFalse(result["ok"])
         self.assertIn(code, {problem["code"] for problem in result["problems"]})
 
@@ -228,6 +266,66 @@ class NodeCardTests(unittest.TestCase):
         db.write_jsonl(db.paper_dir("p") / "sentences.jsonl", rows)
         self.assertIsNone(node_cards.load("v", "local:eg"))
         self.assertEqual(node_cards.load_status("v", "local:eg")["card_currency"], "stale")
+
+    def test_task_states_required_fields_and_sends_each_sentence_once(self):  # NP.2: DMSO refusal, 50k+ tasks
+        payload = self.task()
+        self.assertNotIn("source_sentences", payload)
+        self.assertTrue(all("sentence_id" not in row for row in payload["sentences"]))
+        fields = payload["reply_schema"]["properties"]["fields"]
+        common = [k for k in payload["schema"]["common_fields"] if k != "related"]
+        self.assertEqual(fields["required"], common)
+        self.assertIn('{"value": ..., "sentence_ids": [...]}', fields["description"])
+
+    def test_protocol_variants_carry_sentence_ids_not_texts(self):  # NP.2: Cleavage task 1.13 M chars
+        variant = {"variant_id": "p:methods:1", "name": "Freezing", "status": "not_annotated", "basis": "inventory",
+                   "steps": [{"paper_id": "p", "paper_title": "long title", "sentence_id": "p:S0002", "text": "EG was used."}],
+                   "sources": [{"paper_id": "p", "paper_title": "long title", "sentence_id": "p:S0002", "text": "EG was used."}],
+                   "details": {"dose": {"status": "source_candidates", "items": [{"value": "15 mg", "sources": [
+                                   {"paper_id": "p", "sentence_id": "p:S0003", "text": "EG was used at 15 mg."}]}]},
+                               "chemical": {"status": "not_annotated", "items": [], "reason": "none"}}}
+        with patch.object(node_cards.node_profile, "build", return_value={"papers": [{"paper_id": "p", "protocol_variants": [variant]}]}):
+            got = self.task()["protocol_variants"]
+        self.assertEqual(got, [{"paper_id": "p", "variant_id": "p:methods:1", "name": "Freezing", "status": "not_annotated",
+                                "basis": "inventory", "step_sentence_ids": ["p:S0002"],
+                                "details": {"dose": [{"value": "15 mg", "sentence_ids": ["p:S0003"]}]}}])
+
+    def test_a_protocol_detail_sentence_is_a_task_sentence(self):  # review NP.2: details carry IDs only, so their text must be sent
+        folder = db.paper_dir("p")
+        db.write_jsonl(folder / "sentences.jsonl", list(db.read_jsonl(folder / "sentences.jsonl")) + [
+            self._sentence("p:S0005", 5, "The dose was 15 mg.", "methods", "m2")])
+        variant = {"variant_id": "p:protocol:1", "name": "Freezing", "status": "current", "basis": "x",
+                   "steps": [{"paper_id": "p", "sentence_id": "p:S0002", "text": "EG was used."}],
+                   "sources": [{"paper_id": "p", "sentence_id": "p:S0002", "text": "EG was used."}],
+                   "details": {"dose": {"items": [{"value": "15 mg", "sources": [
+                       {"paper_id": "p", "sentence_id": "p:S0005", "text": "The dose was 15 mg."}]}]}}}
+        with patch.object(node_cards.node_profile, "build", return_value={"papers": [{"paper_id": "p", "protocol_variants": [variant]}]}):
+            payload = self.task()
+        self.assertIn("p:S0005", {r["id"] for r in payload["sentences"]})
+
+    def test_intro_sentence_citing_other_work_is_not_a_primary_statement(self):  # NP.2: card ATTRIBUTION x2
+        rows = list(db.read_jsonl(db.paper_dir("p") / "sentences.jsonl"))
+        rows[0]["citations"] = [{"marker": "[35]", "ref_nums": [35], "start": 40, "end": 44}]
+        db.write_jsonl(db.paper_dir("p") / "sentences.jsonl", rows)
+        payload = self.task()
+        row = next(r for r in payload["sentences"] if r["id"] == "p:S0001")
+        self.assertEqual(row["citations"], ["[35]"])
+        source_map = {r["id"]: r for r in payload["sentences"]}
+        stmt = {"text": "EG may increase survival by 10%.", "sentence_ids": ["p:S0001"], "hedge": "hedged"}
+        codes = lambda attribution: [p["code"] for p in node_cards._check_statement(
+            "fields.definition", {**stmt, "attribution": attribution}, source_map, payload)]
+        self.assertIn("cited_attribution", codes("primary"))
+        self.assertNotIn("cited_attribution", codes("cited_study"))
+        rows[0]["section"] = "methods"  # a Methods sentence citing its method source is this paper's own procedure
+        db.write_jsonl(db.paper_dir("p") / "sentences.jsonl", rows)
+        payload = self.task()
+        self.assertNotIn("cited_attribution", [p["code"] for p in node_cards._check_statement(
+            "fields.definition", {**stmt, "attribution": "primary"}, {r["id"]: r for r in payload["sentences"]}, payload)])
+
+    def test_instructions_name_the_rules_of_the_measured_card_errors(self):  # NP.2: MISSING, OTHER, UNSUPPORTED
+        text = self.task()["instructions"]
+        for rule in ("never fill a field with a sentence that does not answer it", "dose, species and stage",
+                     "how many papers", "cited_study"):
+            self.assertIn(rule, text)
 
 
 class SentenceSelectionTests(unittest.TestCase):

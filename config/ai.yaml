@@ -18,7 +18,12 @@ ai:
   openrouter:
     model: ''
   command:
-    run: []
+    run:
+    - claude
+    - -p
+    - --model
+    - opus
+    model: opus
   tasks: {}
   provider_timeouts:
     codex_cli: 900

@@ -276,7 +276,7 @@ def _synthesis(record, units, language="vi"):
                {"status": "not_applicable", "provider": "none", "model": ""}
     settings = answer.settings("synthesis")
     provider = settings.get("provider", "none")
-    model = (settings.get(provider) or {}).get("model", "") if provider != "none" else ""
+    model = answer.model_of(settings)
     return [], [], "Synthesis pending.", {"status": "pending", "provider": provider, "model": model}
 
 
@@ -288,7 +288,7 @@ def _generate_synthesis(record, units, language="vi"):
     eligible = _select_payload_units(eligible)
     settings = answer.settings("synthesis")
     provider = settings.get("provider", "none")
-    model = (settings.get(provider) or {}).get("model", "") if provider != "none" else ""
+    model = answer.model_of(settings)
     state = {"status": "pending", "provider": provider, "model": model}
     stats = {"passed": 0, "failed": 0, "considered": considered_count, "sent": len(eligible)}
     if not eligible:

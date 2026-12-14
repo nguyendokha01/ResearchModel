@@ -38,25 +38,18 @@ class ImageInputUnsupported(ValueError):
     """The selected provider cannot receive an image through this transport."""
 
 
+# `command` CLIs known to open an image file named in the prompt (claude -p: its file tool). Any other CLI gets
+# no image: `ollama run` and the like ignore the file silently.
+FILE_READING_CLIS = {"claude"}
+
+
 def provider_settings(provider=None, model=None, reasoning=None, timeout=None, task="analysis"):
     """Return a per-run provider override without editing config/ai.yaml.
 
     `task` may be figure_reading or node_card; answer.settings falls back to the `analysis` route."""
-    settings = answer.settings(task)
-    if provider is not None:
-        if provider not in answer.PROVIDERS:
-            raise ValueError("Unknown explicit analysis provider")
-        settings["provider"] = provider
-        settings["config_error"] = None
+    from .analysis_runner import override_settings   # one override rule (analysis_runner imports this module)
+    settings = override_settings(answer.settings(task), provider, model, reasoning)
     selected = settings["provider"]
-    if model is not None or reasoning is not None:
-        if not isinstance(settings.get(selected), dict):
-            raise ValueError("Provider does not support model/reasoning overrides")
-        settings[selected] = dict(settings[selected])
-        if model is not None:
-            settings[selected]["model"] = model
-        if reasoning is not None:
-            settings[selected]["reasoning"] = reasoning
     if timeout is not None:
         value = float(timeout)
         if not (0 < value < float("inf")):
@@ -174,6 +167,13 @@ def call(settings, system, user, image_paths=()):
         return _codex_image_call(settings, system, user, images)
     if provider == "anthropic":
         return _anthropic_image_call(settings, system, user, images)
+    if provider == "command":
+        cli = Path(str(((settings.get("command") or {}).get("run") or [""])[0])).stem.lower()
+        if cli not in FILE_READING_CLIS:  # it would answer from the caption text alone, with no error
+            raise ImageInputUnsupported(f"command CLI {cli or '(none)'} cannot open image files (known: "
+                                        f"{', '.join(sorted(FILE_READING_CLIS))}); read figures with a provider "
+                                        "that takes images (anthropic, gemini, codex_cli, ollama, openrouter)")
+        return answer._command(settings, system, user, [path for path, _mime, _encoded in images])
     # openrouter and ollama (its /v1 endpoint) take the same OpenAI-style image_url data-URL part
     if provider in {"gemini", "openai_compatible", "openrouter", "ollama"}:
         return _openai_image_call(settings, system, user, images)

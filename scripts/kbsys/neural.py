@@ -1013,7 +1013,7 @@ def _explicit(vault, names, work):
             hits = _resolve(idx, name)
             nodes = [h for h in hits if _is_node_note(h)]
             if hits and not nodes:  # the note exists: refuse, never 'not found in this vault' (NW-05)
-                raise ValueError(f'{name!r} is not a node note ({hits[0]}); a walk or path names nodes, evidence notes are only steps')
+                raise ValueError(f'{name!r} is not a node note ({hits[0]}); a walk or path names node notes only (concepts, methods, substances, organisms)')
             hits = nodes
             if len(hits) > 1:
                 raise ValueError(f'{name!r} names several notes, give one path: ' + ', '.join(hits[:10]))
@@ -1722,6 +1722,23 @@ def item_type(sentence_kind, owned):
     return sentence_kind if sentence_kind in ('caption', 'table_row') else 'unit' if owned else 'sentence'
 
 
+def _claim_hedged(text):
+    return any(h['category'] != 'non_significance' for h in structure.uncertainty(text))   # EV-06: a null result is no hedge
+
+
+def sentence_hedging(con, unit, sentence_id, text):
+    """AN-07/EV-06: the owning unit's `hedging` read on ONE of its sentences. A hedged unit whose hedge the lexicon finds
+    on another of its sentences and not on this one does not hedge this sentence ('none'); a null result on another
+    sentence also places the flag there (AN-07 fail: a firm p<0.05 struck for another measure's non-significance; old
+    units were flagged by it); when the lexicon finds nothing on the other sentences the flag stays (stricter reading)."""
+    if unit['hedging'] != 'hedged' or _claim_hedged(text):
+        return unit['hedging']
+    others = [s for s in json.loads(unit['sentence_ids'] or '[]') if s != sentence_id]
+    texts = [r[0] for r in con.execute('SELECT text FROM sentences WHERE sentence_id IN (%s)' % ','.join('?' * len(others)),
+                                       others)] if others else []
+    return 'none' if any(map(structure.uncertainty, texts)) else 'hedged'
+
+
 def _sentence_rows(con, vault, sentence_ids):
     rows = {}
     for sid in dict.fromkeys(sentence_ids):
@@ -1782,10 +1799,12 @@ def est_tokens(nbytes):
     return round(nbytes / 4)
 
 
-def _ranked_sentence_ids(google, graph_items, graph_weight=0.5):
+def _ranked_sentence_ids(google, graph_items, graph_weight=0.5, weights=None):
     """Sentence ids in relevance order (NW-02): reciprocal-rank fusion (k=60, as find) of find's order (each hit's
     matched sentences first, then the other sentences of its units after all hits' matched ones) and the graph-FTS
-    order, the graph list weighted `graph_weight` (U6c gold gate: 0.5 lifts the first must rank, coverage unchanged)."""
+    order, the graph list weighted `graph_weight` (U6c gold gate: 0.5 lifts the first must rank, coverage unchanged)
+    times the sentence's `weights` entry (G7F U6: `find.evidence_weight`, the secondhand/review weights find's own
+    order already carries; missing = 1)."""
     first, rest = [], []
     for hit in google.get('hits', []):
         ids = list(hit.get('sentence_ids') or [])
@@ -1793,9 +1812,10 @@ def _ranked_sentence_ids(google, graph_items, graph_weight=0.5):
         first += matched
         rest += [s for s in ids if s not in matched]
     score = {}
-    for weight, order in ((1.0, dict.fromkeys(first + rest)), (graph_weight, dict.fromkeys(i['id'] for i in graph_items))):
+    weights = weights or {}
+    for route, order in (('find', dict.fromkeys(first + rest)), ('graph', dict.fromkeys(i['id'] for i in graph_items))):
         for rank, sid in enumerate(order, 1):
-            score[sid] = score.get(sid, 0) + weight / (60 + rank)
+            score[sid] = score.get(sid, 0) + (1.0 if route == 'find' else graph_weight * weights.get(sid, 1.0)) / (60 + rank)
     return sorted(score, key=lambda sid: -score[sid]), set(first + rest)
 
 
@@ -2097,7 +2117,11 @@ def prepare(con, cfg, vault, question, hops=0, speed='fast', offset=None, sessio
     _, groups, expansions = _query_groups(question)
     graph_items = _graph_sentence_items(con, cfg, vault, groups, graph_papers,
                                          cap=240 if speed == 'deep' else 160)
-    ranked_ids, google_ids = _ranked_sentence_ids(google, graph_items)
+    ranked_papers = {str(s).rsplit(':', 1)[0] for s in [i['id'] for i in graph_items]
+                     + [s for hit in google.get('hits', []) for s in hit.get('sentence_ids') or []]}
+    owners = find.sentence_owners(con, ranked_papers)   # also the window's owners below (window ids come from these papers)
+    weights = {i['id']: find.evidence_weight(owners.get(i['id']), i['review_paper']) for i in graph_items}
+    ranked_ids, google_ids = _ranked_sentence_ids(google, graph_items, weights=weights)
     graph_ids = {item['id'] for item in graph_items}
     rows = _sentence_rows(con, vault, ranked_ids)
     ordered_ids = [sid for sid in ranked_ids if sid in rows]
@@ -2109,7 +2133,6 @@ def prepare(con, cfg, vault, question, hops=0, speed='fast', offset=None, sessio
     token_budget = standard.param('NW-01', 'token_budget_' + speed)
     max_bytes = standard.param('NW-01', 'max_payload_kb') * 1024
     result = _pick_nodes(result, int(token_budget * 4 * standard.param('NW-01', 'context_share')))
-    owners = find.sentence_owners(con, {rows[sid]['paper_id'] for sid in window_ids})
     window = []
     for sid in window_ids:
         item = find._sentence_hit(rows[sid])
@@ -2118,7 +2141,8 @@ def prepare(con, cfg, vault, question, hops=0, speed='fast', offset=None, sessio
         unit = owners.get(sid)   # NW-03: a sentence of a unit shows the unit's type, as find's own hit does
         if unit:
             item.update(unit_type=unit['unit_type'], label=find.UNIT_LABELS.get(unit['unit_type'], unit['unit_type']),
-                        unit_id=unit['unit_id'], hedging=unit['hedging'], analysis_origin=find.analysis_origin(unit['analyst']))
+                        unit_id=unit['unit_id'], hedging=sentence_hedging(con, unit, sid, item['text']),
+                        analysis_origin=find.analysis_origin(unit['analyst']))
         item['item_type'] = item_type(item.get('sentence_kind'), unit)
         item['retrieval_route'] = (['google'] if sid in google_ids else []) + (['graph_fts'] if sid in graph_ids else [])
         window.append(item)
@@ -2352,7 +2376,11 @@ def check(con, ticket, reply):
             raise ValueError(f'Source/profile/media/crop changed; {again}')
     allowed = {r[0] for r in con.execute('SELECT paper_id FROM paper_vaults WHERE vault=?', (vault,))}
     allowed_notes = set(prepared.get('note_refs') or [])
-    for row in (reply.get('reasoning') or []) if isinstance(reply, dict) else []:
+    basis_rows = [] if not isinstance(reply, dict) else [  # AN-21: a short_answer / chain row with a basis cites notes too
+        *(answer._pick(reply, 'reasoning', 'suy_luan') or []), *(r for r in (reply.get('short_answer') or []) if isinstance(r, dict) and 'basis' in r),
+        *([reply['chain']] if isinstance(reply.get('chain'), dict) else []),
+        *(r for k in ('analysis', 'brainstorm') if isinstance(reply.get(k), list) for r in reply[k] if isinstance(r, dict) and 'basis' in r)]   # BS rows too
+    for row in basis_rows:
         if not isinstance(row, dict):
             continue
         _, note_refs = answer._numeric_refs(row.get('basis', row.get('evidence', [])))
@@ -2379,13 +2407,17 @@ def check(con, ticket, reply):
         row = con.execute(f'SELECT {text_column} FROM {table} WHERE {column}=?', (item['id'],)).fetchone()
         if not row or row[0] != item['text']:
             raise ValueError(f'Evidence changed; {again}')
+    if isinstance(reply, dict) and reply.get('answer') is None and answer.is_layout(reply):
+        reply = {**reply, 'answer': []}   # AN-21: a reply whose short answer says only "chưa thấy trong kho" has no cited row
     if not isinstance(reply, dict) or not isinstance(reply.get('answer'), list):
         raise ValueError('Expected answer list')
     note_texts = [str(node.get('summary') or '') + ' ' + ' '.join(node.get('note_numbers') or [])
                   for node in prepared.get('vault_context', {}).get('nodes', []) if node['path'] not in stale]
     # NW-11: the items the client never received in full (index only); no list in the file = every item opened
     unopened = set(range(1, len(items) + 1)) - set(prepared['opened']) if session and 'opened' in prepared else ()
-    parts = answer.check_parts(reply, items, prepared['papers'], allowed_notes, note_texts, unopened)
+    parts = answer.check_parts(reply, items, prepared['papers'], allowed_notes, note_texts, unopened,
+                               read_known=bool(session and 'opened' in prepared),
+                               question=[r.get('question') for r in prepared.get('rounds') or []] or [prepared.get('question')])
     if session:   # NW-10: Part 4 names, by code, every WH slot the last round's coverage marks missing
         coverage = (prepared['rounds'] or [{}])[-1].get('coverage') or {}
         parts['missing'] = list(dict.fromkeys(parts['missing'] + [

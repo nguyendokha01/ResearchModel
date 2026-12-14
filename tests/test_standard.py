@@ -11,7 +11,7 @@ from kbsys import standard
 class StandardTests(unittest.TestCase):
     def test_yaml_is_valid_and_every_enforced_by_exists(self):
         data = standard.load()
-        self.assertEqual(data["version"], "1.4")
+        self.assertEqual(data["version"], "1.10")
         self.assertEqual(standard.unresolved(data), [])
 
     def test_docs_are_generated_not_hand_edited(self):

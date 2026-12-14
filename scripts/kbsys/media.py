@@ -4,6 +4,7 @@ Call build once per paper under the existing library writer guard. bundles is re
 and can select related objects by object, sentence or evidence-unit IDs. PDF regions use
 unrotated PyMuPDF page coordinates; crops are lossless source pixels, not recreated data.
 """
+import copy
 from contextlib import ExitStack, nullcontext
 import hashlib
 import json
@@ -14,6 +15,7 @@ from pathlib import Path, PureWindowsPath
 import re
 import shutil
 import tempfile
+import threading
 import unicodedata
 import uuid
 
@@ -343,11 +345,12 @@ def _page_lines(page):
     out = []
     for block in page.get_text("dict", flags=extract.TEXT_FLAGS)["blocks"]:
         paragraph = objects._is_paragraph(block)
+        note = bool(objects.FOOTNOTE.search(extract.clean_spaces(" ".join(extract.line_text(ln) for ln in block.get("lines", [])))))
         for line in block.get("lines", []):
             spans = [s for s in line.get("spans", []) if s.get("text")]
             if spans and abs(line["dir"][1]) < 0.1:
                 out.append({"rect": pymupdf.Rect(line["bbox"]), "size": max(s["size"] for s in spans),
-                            "text": extract.clean_spaces(extract.line_text(line)), "paragraph": paragraph})
+                            "text": extract.clean_spaces(extract.line_text(line)), "paragraph": paragraph, "note": note})
     return sorted(out, key=lambda l: (l["rect"].y0, l["rect"].x0))
 
 
@@ -674,11 +677,19 @@ def _table_text_rect(lines, cap_lines, source, page):
         l["rect"].x0 < mid - 20 and l["rect"].x1 > mid + 20 and len(l["text"]) > 40
         and not extract._in_margin(l["rect"], height) for l in lines)
     x0, x1 = (0, width) if single else (0, mid) if cap.x0 < mid else (mid, width)
-    rows = []
+    rows, notes = [], []
     for line in lines:
         r = line["rect"]
         if r.y0 < cap.y1 - 1 or not line["text"] or line in cap_lines or not x0 - 4 <= r.x0 < x1:
             continue
+        # footnote lines (legend mark, "Values ...", a P value) printed directly under the rows, in the table's type size
+        if rows and line["note"] and not _label_key(line["text"], source) and r.y0 <= 0.94 * height \
+                and line["size"] <= size + 1 and r.y0 - max(x.y1 for x in rows + notes) <= 2 * size \
+                and not any(o is not line and _same_row(o["rect"], r) for o in lines):  # a lone line, not a cell
+            notes.append(r)
+            continue
+        if notes:
+            break
         if _label_key(line["text"], source) or line["paragraph"] or r.y0 > 0.94 * height \
                 or (line["size"] > size + 1 and len(line["text"]) > 30) \
                 or (rows and r.y0 - max(x.y1 for x in rows) > 3 * size):
@@ -688,7 +699,7 @@ def _table_text_rect(lines, cap_lines, source, page):
     if cells < 4:  # two rows of at least two cells
         return None
     out = pymupdf.Rect(rows[0])
-    for r in rows:
+    for r in rows + notes:
         out |= r
     return out
 
@@ -735,9 +746,11 @@ def _locate_source(doc, source, items, sentences, ordered):
         graphics = _graphics(page)
         for oid, (key, rect, lines) in caps.items():
             obj = regions[oid][3]
-            if obj.get("bbox") is not None:
+            # a detected table grid (stored bbox) can miss its last rows or right columns: the printed rows widen it
+            stored = obj.get("bbox") if key[0] == "table" and not obj.get("_manual_region") else None
+            if obj.get("bbox") is not None and stored is None:
                 continue
-            assigned = found.get((key[0], oid, key[2]), [])
+            assigned = [] if stored is not None else found.get((key[0], oid, key[2]), [])
             bbox = None
             if assigned:
                 bbox = assigned[0]
@@ -747,10 +760,12 @@ def _locate_source(doc, source, items, sentences, ordered):
                 text_rect = _table_text_rect(cache(number), lines, source, page)
                 if text_rect is not None:
                     bbox = text_rect if bbox is None else bbox | text_rect
+                    if stored is not None:
+                        bbox |= pymupdf.Rect(stored)
             if bbox is not None:
                 bbox = (bbox + (-2, -2, 2, 2)) & pymupdf.Rect(0, 0, page.cropbox.width, page.cropbox.height)
                 out[oid].update(page=number, bbox=[round(v, 1) for v in bbox], locator_basis="same_page_caption")
-            elif not graphics:
+            elif not graphics and stored is None:
                 out[oid]["text_only_caption_page"] = True
                 if key[0] == "figure":
                     legends[oid] = (key, number)
@@ -946,7 +961,8 @@ def _build(paper_id, regions, detect, persist):
             rotation, cropbox = previous_locator.get("rotation"), previous_locator.get("cropbox")
             region_kind = "manual_object_region" if obj.get("_manual_region") else "object_region" if bbox is not None else "unlocated_object"
             doc = docs.get(source)
-            auto = bbox is None and doc is not None and info.get("bbox") is not None
+            auto = (bbox is None or (kind == "table" and not obj.get("_manual_region"))) \
+                and doc is not None and info.get("bbox") is not None  # a table: the located box holds the stored one
             locator_basis = (None if kind in KINDS else "manual_locator" if obj.get("_manual_region")
                              else "stored_object_region" if bbox is not None else "unlocated")
             if auto:
@@ -1091,7 +1107,8 @@ def _build(paper_id, regions, detect, persist):
             # A crash before atomic manifest publication leaves only an unused crop revision.
             crop_dir = crop_path(folder, f"crops/media-{revision}")
             crop_dir.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(stage, crop_dir)
+            from .tier1 import _publish_crops  # retries a brief Windows lock on the freshly written folder
+            _publish_crops(stage, crop_dir)
             workflow.atomic_json(prior, manifest)
         return {**manifest, "cache_hit": False}
 
@@ -1144,8 +1161,36 @@ def bundles(paper_id, object_ids=None, sentence_ids=None, unit_ids=None):
         _log_read_fallback(paper_id, reason or "manifest incomplete")
         # Compatibility path: it is read-only (persist=False), but retains the
         # old behavior for stale/incomplete manifests and missing derivatives.
-        previous = build(paper_id, detect=(previous or {}).get("detect", True), persist=False)
+        previous = _legacy_read(paper_id, folder, (previous or {}).get("detect", True))
+        # Callers mutate bundles in place; never hand out the memoised manifest itself.
+        return copy.deepcopy(_select_bundles(previous, object_ids, sentence_ids, unit_ids))
     return _select_bundles(previous, object_ids, sentence_ids, unit_ids)
+
+
+_LEGACY_MEMO, _LEGACY_LOCK = {}, threading.Lock()
+
+
+def _legacy_read(paper_id, folder, detect):
+    """Memoised read-only build(persist=False): the PDF is parsed once per unchanged input set.
+
+    Key = paper + detect + current data-input stats (incl. source PDFs) + manifest stat, the
+    same stat contract as _manifest_fast_current, so any changed input rebuilds. The crop files the
+    result names are re-stat'ed on a hit (build re-hashes them: a deleted crop reads "missing")."""
+    meta = db.read_json(folder / "metadata.json", {}) or {}
+    stats = _data_input_stats(_input_stats(folder, _sources(meta, folder)))
+    key = (str(folder), paper_id, detect, json.dumps([stats, _stat(folder / "media_manifest.json")], sort_keys=True))
+    crops = lambda m: [_stat(folder / b["crop"]["path"]) for b in m.get("bundles") or [] if (b.get("crop") or {}).get("path")]
+    with _LEGACY_LOCK:   # web.py serves requests on threads
+        hit = _LEGACY_MEMO.get(key)
+    if hit is not None and hit[1] == crops(hit[0]):
+        return hit[0]
+    # Two threads may both build once; the build itself stays outside the lock.
+    manifest = build(paper_id, detect=detect, persist=False)
+    with _LEGACY_LOCK:
+        _LEGACY_MEMO[key] = (manifest, crops(manifest))
+        while len(_LEGACY_MEMO) > 8:  # ponytail: keep last 8 entries (insertion order), memory bound; lru if reuse patterns need it
+            del _LEGACY_MEMO[next(iter(_LEGACY_MEMO))]
+    return manifest
 
 
 def relocate(paper_id, persist=False):

@@ -628,20 +628,22 @@ def _protocol_rows(reply, sources, copied=False):
         if (not isinstance(ids, list) or not ids or any(not isinstance(sid, str) or sid not in sources for sid in ids)
                 or len(set(ids)) != len(ids)):
             bad = [sid for sid in ids if sid not in sources] if isinstance(ids, list) else ids
-            raise ValueError(f'Cite only these chunk Methods sentence IDs {sorted(sources)}, each once and at least one; '
-                             f'not allowed here: {bad} (neighbour context is reference-only)')
+            repeated = sorted({sid for sid in ids if ids.count(sid) > 1}) if isinstance(ids, list) else []
+            raise ValueError('Cite Methods sentence IDs of the task ("<paper_id>:S0053" or short "S0053"), each once and at least one; '
+                             f'not allowed here: {bad}' + (f'; repeated: {repeated}' if repeated else '') +
+                             ' (neighbour context is reference-only)')
         values = [sources[sid] for sid in ids]
         if [s['seq'] for s in values] != sorted(s['seq'] for s in values):
             raise ValueError('Protocol IDs must preserve Methods source order')
         return values
     accepted, covered = [], set()
-    for proto in reply['protocols']:
+    def one(proto):
         if not isinstance(proto, dict):
             raise ValueError('Protocol must be an object')
         prows = rows(proto.get('sentence_ids'))
         name = proto.get('name')
         if not isinstance(name, str) or len(name.strip()) < 2 or not any(_fragment(name, s['text']) for s in prows):
-            raise ValueError('Protocol name must be an exact Methods fragment')
+            raise ValueError('Protocol name must be an exact fragment of its cited Methods sentences (a sub-heading is not a cited sentence)')
         details, steps, previous = [], [], -1
         for key in ('details', 'steps'):
             if not isinstance(proto.get(key, []), list):
@@ -673,7 +675,12 @@ def _protocol_rows(reply, sources, copied=False):
             steps.append({'sentence_ids': step['sentence_ids'], 'quotes': _quotes(srows)})
             covered.update(step['sentence_ids'])
         covered.update(proto['sentence_ids'])
-        accepted.append({'name': _copy_fragment(name, prows), 'sentence_ids': proto['sentence_ids'], 'details': details, 'steps': steps})
+        return {'name': _copy_fragment(name, prows), 'sentence_ids': proto['sentence_ids'], 'details': details, 'steps': steps}
+    for i, proto in enumerate(reply['protocols']):
+        try:
+            accepted.append(one(proto))
+        except ValueError as exc:   # the AI sends 15 protocols at once: say which one
+            raise ValueError(f'protocols[{i}] "{proto.get("name") if isinstance(proto, dict) else None}": {exc}') from None
     accepted.sort(key=lambda p: min(sources[sid]['seq'] for sid in p['sentence_ids']))
     skipped = reply.get('skipped', [])
     if not isinstance(skipped, list):
@@ -726,11 +733,60 @@ def _profile_report(paper_id, profile, sentences, kind):
         result['errors'].append({'code': 'PROFILE1', 'reason': str(exc)})
     return result
 
-def submit_profile(con, paper_id, reply, analyst):
+def _full(paper_id, row, key='sentence_ids'):
+    """A copy of a reply row with its id(s) under `key` in full form (short "S0053" accepted, like add_units);
+    a row of another shape is left for the validator to refuse."""
+    from . import evidence
+    if not isinstance(row, dict) or key not in row:
+        return row
+    one = lambda v: evidence.full_sid(paper_id, v) if isinstance(v, str) else v
+    return {**row, key: [one(v) for v in row[key]] if isinstance(row[key], list) else one(row[key])}
+
+def _full_protocol(paper_id, proto):
+    proto = _full(paper_id, proto)
+    return {**proto, **{k: [_full(paper_id, r) for r in proto[k]] for k in ('details', 'steps') if isinstance(proto.get(k), list)}}         if isinstance(proto, dict) else proto
+
+def _full_reply(paper_id, reply):
+    """A WH or protocol reply with every sentence id in full form; one call for submit_profile, submit_protocol and
+    submit_structured (stored profiles keep full ids)."""
+    reply = dict(reply)
+    if isinstance(reply.get('answers'), dict):
+        reply['answers'] = {k: _full(paper_id, r) for k, r in reply['answers'].items()}
+    if isinstance(reply.get('protocols'), list):
+        reply['protocols'] = [_full_protocol(paper_id, p) for p in reply['protocols']]
+    if isinstance(reply.get('skipped'), list):
+        reply['skipped'] = [_full(paper_id, s, 'sentence_id') for s in reply['skipped']]
+    return reply
+
+def _accepted(paper_id, kind):
+    """A stored profile of `kind` is final for AI submits (protocol: every Methods sentence assigned or skipped)."""
+    if kind == 'overview':
+        return overview_status(paper_id)['ready']
+    report = completion(paper_id)[kind]
+    return report['technical_coverage'] if kind == 'protocol' else report['ready']
+
+def _gated(paper_id, key, final, redo, run):
+    """workflow.ai_submit for one paper: refused (workflow.Refused, no write) once accepted or past the fix limit."""
+    folder = db.paper_dir(paper_id)
+    with workflow.writer_lock():
+        return workflow.ai_submit(folder / workflow.AI_SUBMITS, key, workflow.fingerprint([folder / 'sentences.jsonl']),
+                                  final(), redo, run)
+
+def _chunk_stop(paper_id, task_id, chunk_id, kind):
+    """(counts file, key, revision, accepted) of one structured chunk for workflow.ai_submit / ai_refusal; the limit is
+    analysis.max_attempts. The runner asks it before a paid call."""
+    return (db.paper_dir(paper_id) / workflow.AI_SUBMITS, f'structured:{task_id}:{chunk_id}', task_id, _accepted(paper_id, kind))
+
+def submit_profile(con, paper_id, reply, analyst, redo=False):
+    return _gated(paper_id, 'section_profile', lambda: _accepted(paper_id, 'wh'), redo,
+                  lambda: _submit_profile(con, paper_id, reply, analyst))
+
+def _submit_profile(con, paper_id, reply, analyst):
     from . import answer
     prepared = prepare(paper_id)
     if not isinstance(reply, dict) or not isinstance(reply.get('answers'), dict):
         raise ValueError('Expected answers object')
+    reply = _full_reply(paper_id, reply)
     sources = {s['sentence_id']: s for s in prepared['sentences']}
     if not sources and not str(reply.get('source_absence_reason') or '').strip():
         raise ValueError('Absent Introduction requires source_absence_reason')
@@ -976,10 +1032,15 @@ def submit_overview(con, paper_id, reply, analyst='mcp-client'):
     return {'ok': True, 'paper_id': paper_id, 'status': 'current',
             'overview_sha256': report['overview_sha256'], 'path': str(target)}
 
-def submit_protocol(con, paper_id, reply, analyst):
+def submit_protocol(con, paper_id, reply, analyst, redo=False):
+    return _gated(paper_id, 'protocol_profile', lambda: _accepted(paper_id, 'protocol'), redo,
+                  lambda: _submit_protocol(con, paper_id, reply, analyst))
+
+def _submit_protocol(con, paper_id, reply, analyst):
     task = prepare_protocol(paper_id)
     if not isinstance(reply, dict) or not isinstance(reply.get('protocols'), list):
         raise ValueError('Expected protocols list')
+    reply = _full_reply(paper_id, reply)  # stored profiles keep full ids
     sources = {s['sentence_id']: s for s in task['sentences']}
     if not sources and not str(reply.get('source_absence_reason') or '').strip():
         raise ValueError('Absent Methods requires source_absence_reason')
@@ -1250,7 +1311,19 @@ def structured_status(paper_id):
            'structured-prepare <paper> --kind overview|wh|protocol, then structured-submit <paper> <task_id> <chunk_id> <file>')
     return {'paper_id': paper_id, 'profiles': profiles, 'tasks': tasks, 'next': nxt}
 
-def submit_structured(con, paper_id, task_id, chunk_id, reply, analyst='mcp-client', provenance=None):
+def submit_structured(con, paper_id, task_id, chunk_id, reply, analyst='mcp-client', provenance=None, redo=False):
+    """A new chunk reply is refused once the task's profile is accepted, or after analysis.max_attempts failed submits
+    of the chunk (the runner's limit); an accepted chunk or a published task replays without a new AI round."""
+    run = lambda: _submit_structured(con, paper_id, task_id, chunk_id, reply, analyst, provenance)
+    with workflow.writer_lock():
+        state = _read_profile(_task_path(paper_id, task_id))
+        chunk = next((c for c in state.get('chunks') or () if isinstance(c, dict) and c.get('chunk_id') == chunk_id), None)
+        if chunk is None or chunk.get('status') == 'accepted' or state.get('paper_id') != paper_id:
+            return run()  # refused or replayed there
+        limit = int((config.load().get('analysis') or {}).get('max_attempts', 2))
+        return workflow.ai_submit(*_chunk_stop(paper_id, task_id, chunk_id, state['kind']), redo, run, limit)
+
+def _submit_structured(con, paper_id, task_id, chunk_id, reply, analyst, provenance):
     with workflow.writer_lock():
         state = _read_profile(_task_path(paper_id, task_id))
         if not state or state.get('paper_id') != paper_id:
@@ -1277,6 +1350,8 @@ def submit_structured(con, paper_id, task_id, chunk_id, reply, analyst='mcp-clie
             raise ValueError('Absent source section requires source_absence_reason')
         if state['kind'] == 'overview':
             reply = _check_overview_reply(reply, _overview_echo_values(paper_id, state, state, chunk))
+        else:  # short ids as in submit_profile / submit_protocol (the refusal says they are accepted)
+            reply = _full_reply(paper_id, reply)
         if chunk['status'] == 'accepted':
             payload = chunk['reply']
         elif state['kind'] == 'overview':
@@ -1319,13 +1394,13 @@ def submit_structured(con, paper_id, task_id, chunk_id, reply, analyst='mcp-clie
                     values = [c['reply']['answers'][key] for c in state['chunks']]
                     present = next((v for v in values if v['text'] is not None), None)
                     merged['answers'][key] = present if present else {'text': None, 'reason': '; '.join(dict.fromkeys(v['reason'] for v in values))}
-                result = submit_profile(con, paper_id, merged | ({'source_absence_reason': payload['source_absence_reason']} if not sources else {}), analyst)
+                result = _submit_profile(con, paper_id, merged | ({'source_absence_reason': payload['source_absence_reason']} if not sources else {}), analyst)
             else:
                 merged.update(protocols=[p for c in state['chunks'] for p in c['reply']['protocols']],
                               skipped=[s for c in state['chunks'] for s in c['reply']['skipped']])
                 if not sources:
                     merged['source_absence_reason'] = payload['source_absence_reason']
-                result = submit_protocol(con, paper_id, merged, analyst)
+                result = _submit_protocol(con, paper_id, merged, analyst)
             state.update(status='submitted', profile_output_sha256=workflow.fingerprint([target]), finished_at=config.now())
             workflow.atomic_json(_task_path(paper_id, task_id), state)
             return {'ok': result['ok'], 'task_id': task_id, 'status': 'submitted', 'profiles': completion(paper_id)}

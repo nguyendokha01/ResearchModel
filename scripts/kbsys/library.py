@@ -6,6 +6,7 @@ own database connection, so the page stays responsive and memory stays low.
 """
 
 import json
+import os
 import re
 import threading
 import time
@@ -149,6 +150,41 @@ def job_status():
         return {k: (v[-300:] if k == "log" else v) for k, v in _JOB.items()}
 
 
+def running_job():
+    """The running Library-page job of this process or of another live one (`_worker` writes job_last.json with its
+    pid at start), else None. `kb.py remove-paper` runs in its own process and sees the job only this way."""
+    job = job_status()
+    if job["running"]:
+        return job
+    last = db.read_json(config.STORE / "workflow" / "job_last.json", {}) or {}
+    return last if last.get("running") and _alive(last.get("pid")) else None
+
+
+def _alive(pid):
+    # ponytail: pid check; after a crash a reused pid refuses (the safe side) until the next job ends
+    if not isinstance(pid, int) or pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            pass
+        return True
+    import ctypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.OpenProcess.restype = ctypes.c_void_p
+    handle = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not handle:
+        return ctypes.get_last_error() == 5  # access denied: the process exists (as the POSIX branch)
+    code = ctypes.c_ulong()
+    try:
+        return bool(kernel.GetExitCodeProcess(ctypes.c_void_p(handle), ctypes.byref(code))) and code.value == 259
+    finally:  # 259 = STILL_ACTIVE
+        kernel.CloseHandle(ctypes.c_void_p(handle))
+
+
 def start_job(action, vault, options=None):
     from .pipeline import STEPS
     if action not in STEPS:
@@ -176,6 +212,8 @@ def _worker(action, vault, options):
     con = None
     result = None
     try:
+        with _LOCK:  # other processes see the job through this file (running_job)
+            workflow.atomic_json(config.STORE / 'workflow/job_last.json', {**_JOB, "pid": os.getpid()})
         con = db.connect()
         result = pipeline.run(con, config.load(), vault, action, say=_say, limit=options.get("limit"))
         states = [r.get('status') for r in result]

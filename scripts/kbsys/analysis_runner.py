@@ -96,7 +96,7 @@ def analyze_paper(con, paper_id, vault, say=print):
     preflight = quality.inspect(paper_id)
     transport.write_atomic(db.paper_dir(paper_id) / "analysis_quality.json", preflight)
     if not preflight["ready_for_analysis"]:
-        raise answer.AIError("Dừng trước khi gọi AI: văn bản cần sửa font/OCR. Xem analysis_quality.json "
+        raise answer.AIError("Dừng trước khi gọi AI: văn bản cần sửa font/OCR hoặc bị mất chữ, hình, ký hiệu khi tách. Xem analysis_quality.json "
                              "hoặc chạy quality-check cho bài này.")
     s = answer.settings("analysis")
     status = answer.provider_status(s)
@@ -196,7 +196,7 @@ def analyze_paper(con, paper_id, vault, say=print):
         transport.write_atomic(path, saved)
         say(f"  {paper_id}: lần {result.get('attempt')} → {result.get('status')} · "
             f"{result.get('accepted_units', 0)} đơn vị đạt")
-        if result.get("status") in ("done", "review"):
+        if result.get("status") in ("done", "review", "refused"):  # refused: a retry cannot pass, no more paid calls
             return result
     raise answer.AIError("Đã dừng ở giới hạn lượt gọi; phần đã đạt và tiến độ được giữ. "
                          "Xem analysis_runner.json / analysis_usage.jsonl và sửa phần còn lại qua MCP.")
@@ -245,6 +245,9 @@ def override_settings(settings, provider=None, model=None, reasoning=None):
     if model is not None or reasoning is not None:
         if not isinstance(settings.get(settings['provider']), dict):
             raise ValueError('Provider does not support model/reasoning overrides')
+        if model is not None and settings['provider'] == 'command' and model != answer.model_of(settings):
+            raise ValueError('Provider command runs the model named by the --model inside command.run '
+                             '(config/ai.yaml or ai.tasks.<task>.run); a --model here would change only the recorded name')
         settings[settings['provider']] = dict(settings[settings['provider']])
         if model is not None:
             settings[settings['provider']]['model'] = model
@@ -274,7 +277,7 @@ def run_structured(con, paper_id, kind='both', allow_ai=False, max_chunks=1, pro
         return {'status': 'waiting', 'calls': 0, 'message': provider.get('message'), 'next': next_action}
     preflight = quality.inspect(paper_id)
     if not preflight.get('ready_for_analysis'):
-        return {'status': 'waiting', 'calls': 0, 'message': 'Repair source font/OCR before structured AI.', 'next': 'quality-check ' + paper_id}
+        return {'status': 'waiting', 'calls': 0, 'message': 'Repair source font/OCR or the extraction loss (text_lost, caption_without_object, symbols_lost) before structured AI.', 'next': 'quality-check ' + paper_id}
     signature = transport.fingerprint([settings['provider'], settings.get(settings['provider']), settings.get('timeout_seconds'),
                                        structure.STRUCTURED_RULES, workflow.fingerprint([Path(__file__)])])
     analyst = f"{settings['provider']}/{answer.model_of(settings) or 'default'}"
@@ -321,6 +324,11 @@ def run_structured(con, paper_id, kind='both', allow_ai=False, max_chunks=1, pro
                     processed += 1
                     continue
                 if raw is None:
+                    refusal = workflow.ai_refusal(*structure._chunk_stop(paper_id, task['task_id'], current['chunk_id'], profile_kind),
+                                                  max_attempts)
+                    if refusal:  # structured_submit would refuse the reply (other route's failures count too): no paid call
+                        return {'status': 'refused', 'calls': calls, 'processed_chunks': processed, 'message': refusal,
+                                'task_id': task['task_id'], 'chunk_id': current['chunk_id'], 'profiles': structure.completion(paper_id)}
                     if current.get('attempts', 0) >= max_attempts:
                         exhausted = 'Two attempts exhausted' if max_attempts == 2 else f'{max_attempts} attempts exhausted'
                         return {'status': 'waiting', 'calls': calls, 'message': f'{exhausted}; valid chunks retained. Repair this chunk via structured-submit.',

@@ -59,6 +59,44 @@ class Hedging(unittest.TestCase):
         self.assertEqual(found("EV-06", paper), [])
 
 
+class MainClaimHedge(unittest.TestCase):
+    """U5 (G7F): a statement that repeats a cited sentence's hedge carries the claim of that sentence (EV-06)."""
+    ROWS = [row(1, "results", "Zorvin levels rose in warmed embryos.", "a"), row(2, "results", "This may reflect stress.", "a"),
+            row(3, "results", "Zorvin release could be seen in warmed embryos.", "a")]
+
+    def hedged(self, statement, sids=(1, 2)):
+        return found("EV-06", Paper("p", sentences=self.ROWS, units=[unit(1, "result", list(sids), statement, rows=self.ROWS, hedging="hedged")]))
+
+    def test_the_statement_repeats_the_hedge_of_sentence_two(self):
+        self.assertEqual(self.hedged("Zorvin levels rose in warmed embryos, which may reflect stress."), [])
+
+    def test_a_firm_statement_with_the_hedge_only_in_another_sentence_still_strikes(self):
+        self.assertEqual(len(self.hedged("Zorvin levels rose in warmed embryos.", (1, 3))), 1)
+
+    def test_a_statement_hedge_found_in_no_cited_sentence_still_strikes(self):
+        self.assertEqual(len(self.hedged("Zorvin levels rose in warmed embryos, suggesting a stress response.")), 1)
+
+
+class BundledTurn(unittest.TestCase):
+    """U5 (G7F): EV-18 and the V7 bundled flag share evidence.bundled_turn."""
+
+    def ev18(self, statement, direction):
+        return found("EV-18", Paper("p", units=[unit(1, "result", [1], statement, outcome={"direction": direction})]))
+
+    def test_non_significance_of_the_same_difference_is_one_finding(self):
+        for tail in ("but the difference was not significant", "but the differences did not reach significance (p = .11)"):
+            self.assertEqual(self.ev18(f"Kelmorin uptake was slightly higher with warming, {tail}.", "no_change"), [], tail)
+
+    def test_a_new_measure_that_did_not_change_still_strikes(self):
+        self.assertEqual(len(self.ev18("Kelmorin uptake was higher with warming, but the change in zorvin levels was not significant.", "no_change")), 1)
+        self.assertEqual(len(self.ev18("Kelmorin uptake was higher with warming, while zorvin levels did not differ.", "increase")), 1)
+        self.assertEqual(len(self.ev18("Zorvin levels did not differ, but kelmorin uptake was higher with warming.", "increase")), 1)
+
+    def test_opposite_directions_and_a_labelled_increase_still_strike(self):
+        self.assertEqual(len(self.ev18("Kelmorin uptake was lower in group A, whereas it was higher in group B.", "decrease")), 1)
+        self.assertEqual(len(self.ev18("Kelmorin uptake was higher with warming, but the difference was not significant.", "increase")), 1)
+
+
 class Added(unittest.TestCase):
     def test_authors_in_a_citation_marker_and_greek_names_are_in_the_source(self):
         rows = [row(1, "results", "Deletion of ∆EF was reported (Smith et al., 2010).", "a")]

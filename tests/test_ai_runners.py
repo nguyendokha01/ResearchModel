@@ -214,8 +214,87 @@ class NodeRunnerTests(test_node_cards.NodeCardTests):
         self.assertEqual(run.call_count, 2)
         self.assertEqual(results[-1]["run_summary"]["timeouts"], 1)
 
+    def test_paper_filter_keeps_only_the_nodes_that_paper_brings_into_the_vault(self):
+        """NP.4: `run-pending --paper P` runs the missing cards of nodes shown only because of P; a node shown
+        without P (an old paper's node, U7 frozen) and any card that exists stay out."""
+        self.assertEqual([r["concept_id"] for r in node_cards.pending(self.con, "v")], ["local:eg"])
+        self.assertEqual([r["concept_id"] for r in node_cards.pending(self.con, "v", paper_id="p")], ["local:eg"])
+        self.assertEqual(node_cards.pending(self.con, "v", paper_id="r"), [])   # p alone shows EG: not r's node
+        self.assertTrue(node_cards.submit(self.con, "v", "EG", self.good_reply())["ok"])
+        self.assertEqual(node_cards.pending(self.con, "v", paper_id="p"), [])
+        with patch.object(node_cards, "pending", return_value=[]) as pending:
+            node_cards.run_pending(self.con, "v", paper_id="p")
+        self.assertEqual(pending.call_args.kwargs, {"paper_id": "p"})
+
+
+    def test_unknown_paper_is_an_error_not_an_empty_list(self):
+        """Review NP.4: `node-card pending|run-pending --paper` with a wrong id (or a paper of another vault)
+        returned [] and looked like "nothing to do"."""
+        self.con.execute("INSERT INTO paper_vaults VALUES ('p', 'w')")
+        for vault, paper in (("v", "none"), ("w", "r")):
+            with self.assertRaisesRegex(ValueError, f"Unknown paper in vault {vault}: {paper}"):
+                node_cards.pending(self.con, vault, paper_id=paper)
+            with patch.object(node_cards, "run") as run, self.assertRaisesRegex(ValueError, "Unknown paper"):
+                node_cards.run_pending(self.con, vault, paper_id=paper)
+            run.assert_not_called()
+
 
 class FigureRunnerTests(test_figure_reading.FigureReadingTests):
+    def test_unknown_paper_is_an_error_not_an_empty_list(self):
+        """Review NP.4: `figure-reading run-pending --paper` with a wrong id returned [] silently."""
+        self.add_paper("p1")
+        with patch.object(figure_reading, "run") as run:
+            with self.assertRaisesRegex(ValueError, "Unknown paper in vault vault: p9"):
+                figure_reading.run_pending(self.con, "vault", paper_id="p9")
+            with self.assertRaisesRegex(ValueError, "Unknown paper in vault other: p1"):
+                figure_reading.run_pending(self.con, "other", paper_id="p1")
+        run.assert_not_called()
+
+    def test_accepted_reading_is_final_and_a_failing_object_stops_after_one_fix_round(self):
+        """Loop stop (researcher 2026-12-14): after one try plus one fix round a failing object is refused, also before any
+        paid call; a current reading refuses another one; only the researcher's redo goes past either."""
+        _folder, object_id, _crop = self.add_paper("paper")
+        for _ in range(workflow.FIX_LIMIT):
+            with self.assertRaisesRegex(ValueError, "Invented number"):
+                figure_reading.submit("paper", object_id, self.reply(note="The caption reports 99."), "sonnet")
+        with self.assertRaisesRegex(workflow.Refused, "fix_limit"):
+            figure_reading.submit("paper", object_id, self.reply(), "sonnet")
+        no_call = patch.object(analysis_transport, "call", side_effect=AssertionError("paid call after a stop"))
+        with no_call:
+            self.assertEqual(figure_reading.run("paper", object_id, provider="anthropic")["status"], "refused")
+        self.assertIsNone(figure_reading.load("paper", object_id))
+        self.assertTrue(figure_reading.submit("paper", object_id, self.reply(), "sonnet", redo=True)["ok"])
+        with self.assertRaisesRegex(workflow.Refused, "accepted_final"):
+            figure_reading.submit("paper", object_id, self.reply(), "other")
+        with no_call:
+            self.assertEqual(figure_reading.run("paper", object_id, provider="anthropic")["status"], "refused")
+        self.assertEqual(figure_reading.load("paper", object_id)["analyst"], "sonnet")
+
+    def test_image_blind_command_cli_stores_no_reading(self):
+        """Review NP.4: a `command` CLI that cannot open image files is refused before it runs; the figure is
+        reported `failed` and neither a reply nor a reading is stored."""
+        _folder, object_id, _crop = self.add_paper("paper")
+        settings = {"provider": "command", "command": {"run": ["ollama", "run", "qwen3"]}, "timeout_seconds": 60,
+                    "config_error": None}
+        with patch.object(answer, "settings", return_value=settings), patch.object(answer, "_run_cli") as cli, \
+                patch.object(figure_reading, "submit") as submit:
+            result = figure_reading.run("paper", object_id)
+        self.assertEqual(result["status"], "failed")
+        self.assertIn("cannot open image files", result["error"])
+        cli.assert_not_called()
+        submit.assert_not_called()
+        self.assertEqual(list((Path(self.temp.name) / "store").glob("ai_replies/figure_reading/**/*.json")), [])
+
+    def test_run_pending_paper_filter(self):
+        """NP.4: `run-pending --paper P` reads only P's figures, never an old paper's."""
+        self.add_paper("p2")
+        rows = [{"paper_id": "p1", "object_id": "p1:F1"}, {"paper_id": "p2", "object_id": "p2:F1"}]
+        with patch.object(figure_reading, "pending", return_value=rows), \
+                patch.object(figure_reading, "run", return_value={"status": "accepted"}) as run:
+            results = figure_reading.run_pending(self.con, "vault", paper_id="p2")
+        self.assertEqual([row["object_id"] for row in results], ["p2:F1"])
+        self.assertEqual(run.call_args.args[:2], ("p2", "p2:F1"))
+
     def test_busy_writer_uses_one_provider_call_and_reuses_reply(self):
         _folder, object_id, _crop = self.add_paper("paper")
         raw = json.dumps(self.reply())

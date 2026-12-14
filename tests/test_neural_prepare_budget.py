@@ -55,6 +55,30 @@ class PrepareBudgetTests(unittest.TestCase):
         self.assertEqual(ranked, ['c', 'a', 'b', 'd'])
         self.assertEqual(google_ids, {'a', 'b', 'c'})
 
+    def test_graph_route_ranks_secondhand_text_below_a_result_as_find_does(self):
+        # G7F U6 (NW-02): graph-FTS order x (a cited statement in a review), y (a result); find found neither
+        cited, result = find.evidence_weight({'unit_type': 'cited_statement'}, True), find.evidence_weight({'unit_type': 'result'}, False)
+        self.assertLess(cited, find.evidence_weight(None, False))   # a plain sentence sits between the two
+        self.assertLess(find.evidence_weight(None, False), result)
+        ranked, _ = neural._ranked_sentence_ids({'hits': []}, [{'id': 'x'}, {'id': 'y'}], weights={'x': cited, 'y': result})
+        self.assertEqual(ranked, ['y', 'x'])
+        ranked, _ = neural._ranked_sentence_ids({'hits': []}, [{'id': 'x'}, {'id': 'y'}])   # no weights: graph order kept
+        self.assertEqual(ranked, ['x', 'y'])
+
+    def test_prepare_weights_graph_items_by_their_owning_unit(self):
+        # review of cc1f6a0: graph-FTS order 0 (a cited statement), 1 (a result); find found neither -> the result first
+        units = [{'unit_id': f'{self.pid}:E000{n}', 'paper_id': self.pid, 'seq': n, 'unit_type': t, 'status': 'ok',
+                  'statement': 'ROS rose.', 'quote': self.rows[n]['text'], 'sentence_ids': self.ids(n), 'pages': [1],
+                  'sections': ['results'], 'model': {}, 'intervention': {}, 'outcome': {}, 'terms': {}, 'hedging': 'none'}
+                 for n, t in ((0, 'cited_statement'), (1, 'result'))]
+        db.write_jsonl(self.folder / 'evidence.jsonl', units)
+        db.reload_paper(self.con, self.pid)
+        self.con.commit()
+        graph = [find._sentence_hit({**self.rows[n], 'paper_id': self.pid, 'paper_evidence_type': 'primary', 'publication_types': None}) for n in (0, 1)]
+        with patch.object(neural, '_graph_sentence_items', return_value=graph):
+            out = self.prepare({'hits': []})
+        self.assertEqual([i['id'] for i in out['items']][:2], self.ids(1, 0))
+
     def test_pages_by_token_budget_and_offset_without_repeats(self):
         google = self.hits(*self.ids(0, 1, 2, 3, 4, 5))
         real = neural.standard.param

@@ -737,7 +737,17 @@ def extract(pdf_path, target_chars=1000, max_chars=2000, ocr=None):
         references_seen = False
         sidebar = None  # (page, x0, x1, section) of the last first-page sidebar block
         heading_open = False  # the last block was only a subsection heading
+        open_heading = []  # (page record, line) of that heading: left out when no text comes under it
         buffer, buffer_lay, buffer_page, buffer_sub = [], [], None, None
+
+        def leave(record, text, why):
+            """A line kept out of the passages on purpose; CH-12 reads `left_out` to tell it from lost text."""
+            record.setdefault("left_out", []).append({"text": text, "why": why})
+
+        def drop_label():
+            for record, text in open_heading:
+                leave(record, text, "heading_without_text")
+            open_heading.clear()
 
         def flush():
             nonlocal buffer, buffer_lay
@@ -805,12 +815,15 @@ def extract(pdf_path, target_chars=1000, max_chars=2000, ocr=None):
                         continue
                     if _is_furniture_line(line, _plain(line), page, repeated, page_offset,
                                           text_top, text_bottom):
+                        leave(page_record, text, "furniture")
                         continue
                     pairs.append((text, line))
                 if not pairs:
                     continue
                 probe = clean_spaces(join_lines([text for text, _ in pairs]))
                 if section != "references" and is_link_only(probe):
+                    for text, _ in pairs:
+                        leave(page_record, text, "link_only")
                     continue  # e.g. the figure DOI link printed under every PLOS figure
                 bx0, bx1 = block["bbox"][0], block["bbox"][2]
                 # labelled blocks: anywhere on the first pages; later only short ones ("Received: … Accepted: …")
@@ -859,6 +872,7 @@ def extract(pdf_path, target_chars=1000, max_chars=2000, ocr=None):
                     real_intro = name == "introduction" and abstract_chars >= 300
                     if not in_short_abstract or real_intro:
                         flush()
+                        drop_label()
                         section, subsection, heading_open = name, None, False
                         ex.sections.append({"name": name, "heading": pairs[0][0][:120],
                                             "page_start": page_no})
@@ -867,9 +881,11 @@ def extract(pdf_path, target_chars=1000, max_chars=2000, ocr=None):
                         "supplementary", "figure_legends") and looks_like_references(probe):
                     # two-column back matter: Acknowledgments beside the reference list; the list resumes
                     flush()
+                    drop_label()
                     section, subsection = "references", None
                 elif section == "references" and (note := next((n for n, rx in _TAIL_NOTES if rx.match(probe)), None)):
                     flush()
+                    drop_label()
                     section, subsection = note, None
                     ex.sections.append({"name": note, "heading": pairs[0][0][:120], "page_start": page_no})
                 references_seen = references_seen or section == "references"
@@ -895,12 +911,16 @@ def extract(pdf_path, target_chars=1000, max_chars=2000, ocr=None):
                         # "HDAC Isoforms" + "Class I HDACs"). Page-1 front matter (kicker, journal, wrapped title)
                         # is not joined: it would chain into the stale subsection.
                         joined = heading_open and (page_no > 1 or section != "front_matter")
+                        if not (wrapped or joined):
+                            drop_label()  # the open heading is replaced before any text came under it
                         subsection = f"{subsection} {head_text}" if wrapped or joined else head_text
+                        open_heading.extend((page_record, text) for text, _ in pairs[:n_head])
                         pairs = pairs[n_head:]
                         heading_open = not pairs
                         if heading_open:
                             continue
                 heading_open = False
+                open_heading.clear()  # text (or a caption) carries the heading as its subsection
                 lines = [text for text, _ in pairs]
                 if not lines:
                     continue
@@ -909,16 +929,29 @@ def extract(pdf_path, target_chars=1000, max_chars=2000, ocr=None):
                     abstract_chars += len(paragraph)
                 caption = ex.captions[-1] if ex.captions else None
                 bx = block["bbox"]
-                if caption and caption["page"] == page_no and not re.search(r"[.!?]$", caption["text"]) \
-                        and paragraph[:1].islower() \
-                        and (cap_block == "continue" or (abs(bx[1] - caption["bbox"][1]) <= 5 and bx[3] <= caption["bbox"][3] + 5
-                                                          and bx[0] >= caption["bbox"][2] - 5)):
+                # SX.2: right after a cut caption (nothing in between), a lower-case block in a legend section (same or
+                # next page) or in the caption's own small type (same page) is the rest of the caption
+                after = (caption and not buffer and ex.passages and ex.passages[-1]["kind"] == "caption"
+                         and ex.passages[-1]["section"] == section and caption["page"] in (page_no, page_no - 1))
+                size = _block_layout(pairs, paragraph, height)[1]
+                if after:  # ...unless the text before the caption stops mid-sentence in this type size: the block may go on with it
+                    prior = next((p for p in reversed(ex.passages) if p["kind"] != "caption"), None)
+                    after = not (prior and prior["section"] == section and not re.search(r"[.!?]$", prior["text"])
+                                 and abs((prior.get("lay") or [[0, size]])[-1][1] - size) <= 0.3)
+                small = after and caption["page"] == page_no and ex.passages[-1].get("lay") and abs(
+                    size - ex.passages[-1]["lay"][-1][1]) <= 0.3 and ex.passages[-1]["lay"][-1][1] < 0.95 * ex.body_size
+                if caption and not re.search(r"[.!?]$", caption["text"]) and paragraph[:1].islower() and (
+                        (after and section in ("figure_legends", "supplementary")) or small
+                        or (caption["page"] == page_no and (cap_block == "continue" or (
+                            abs(bx[1] - caption["bbox"][1]) <= 5 and bx[3] <= caption["bbox"][3] + 5
+                            and bx[0] >= caption["bbox"][2] - 5)))):
                     # a caption printed across two columns: the block beside it, starting at the same height and
-                    # no taller, continues it ("…represents the regulation" | "of the OCT4…"). A lower-case block
-                    # below a caption is body text continuing from the previous column, not the caption.
+                    # no taller, continues it ("…represents the regulation" | "of the OCT4…"). A lower-case
+                    # body-size block below a caption is body text continuing from the previous column, not the caption.
                     last = next(p for p in reversed(ex.passages) if p["kind"] == "caption")
                     caption["text"] = clean_spaces(join_lines([caption["text"], paragraph]))
-                    caption["bbox"] = [round(v, 1) for v in pymupdf.Rect(caption["bbox"]) | block["bbox"]]
+                    if caption["page"] == page_no:  # the bbox locates the caption on its own page
+                        caption["bbox"] = [round(v, 1) for v in pymupdf.Rect(caption["bbox"]) | block["bbox"]]
                     last["text"] = clean_spaces(join_lines([last["text"], paragraph]))
                     last["lay"].append(_block_layout(pairs, paragraph, height))
                     continue
@@ -946,6 +979,7 @@ def extract(pdf_path, target_chars=1000, max_chars=2000, ocr=None):
                 for passage in ex.passages[first_passage:]:
                     passage["ocr"] = {"engine": ocr_info["engine"], "mean_confidence": ocr_info["mean_confidence"]}
                     passage.pop("lay", None)  # an OCR line's size is the body size we gave it, not a measured one: no CH-08 signal
+        drop_label()
 
     ex.vocab = build_vocabulary(p["text"] for p in ex.pages)
     for p in ex.passages:

@@ -102,6 +102,9 @@ def synonym_groups(cfg=None):
     return groups
 
 
+CHI = re.compile(r"\bchi[\s^-]*(?:square[d]?|2)\b", re.I)
+
+
 def _key(term):
     """Key that merges safe spelling variants but not neural/neuronal-like terms."""
     text = _clean(term)
@@ -111,6 +114,7 @@ def _key(term):
     # different scientific entities: RT-qPCR/RTqPCR and m 6A/m6A.
     text = re.sub(r"(?<=[A-Za-z])-(?=[A-Za-z]|\d+$)", "", text)  # also Lyve-1 = Lyve1 (a closing number only: IL-1 receptor 2 keeps its id)
     text = re.sub("['’ʼ]", "", text)  # Fisher's = Fisher’s = Fisherʼs (the apostrophes the ND-03 audit folds)
+    text = CHI.sub("chi square", text)  # Chi-squared = Chi-square = chi^2 test (one statistic, two spellings)
     text = re.sub(r"(?<=[A-Za-z])\s+(?=\d)", "", text)
     words = re.sub(r"[-_]+", " ", text).lower().split()
     if words and words[-1] not in _PLURAL_EXCEPTIONS and len(words[-1]) > 3:
@@ -532,11 +536,13 @@ def rule_typed(record):
     return (record or {}).get("classified_by", "terms") not in ("terms", "human")
 
 
-def normalize_terms(terms, registry, keep_rule_types=False):
+def normalize_terms(terms, registry, keep_rule_types=False, keep_spelling=False):
     """Normalize a six-list terms object and enforce one canonical type.
 
     keep_rule_types (term lists that are stored): a rule-typed node keeps the list the AI chose, so the next build
-    recomputes the term type and the rule re-applies; removing or narrowing the rule undoes the type."""
+    recomputes the term type and the rule re-applies; removing or narrowing the rule undoes the type.
+    keep_spelling (stored term lists, EV-10, researcher answer A 2026-11-10): the paper's own spelling stays, never the
+    registry name, so an acronym and its expansion both stay raw paper terms and `abbreviation_pairs` keeps joining them."""
     out = {key: [] for key in TERM_KEYS}
     for key in TERM_KEYS:
         for value in (terms or {}).get(key) or []:
@@ -544,7 +550,7 @@ def normalize_terms(terms, registry, keep_rule_types=False):
                 continue
             record = registry.lookup(value)
             target = TYPE_KEYS[record["type"]] if record and not (keep_rule_types and rule_typed(record)) else key
-            value = record["name"] if record else _display_name(value)
+            value = record["name"] if record and not keep_spelling else _display_name(value)
             if value not in out[target]:
                 out[target].append(value)
     return out

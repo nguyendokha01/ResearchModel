@@ -378,8 +378,8 @@ class Handler(BaseHTTPRequestHandler):
                         # Busy check: an analyze job holds the lock only around its writes and would
                         # recreate the moved folder. ponytail: an analyze job started during the delete, or a
                         # separate kb.py/MCP analysis, is not caught; job-wide lock if needed.
-                        job = library.job_status()
-                        if job["running"]:
+                        job = library.running_job()
+                        if job:
                             return self._send(409, {"error": f"Đang chạy việc '{job['action']}'. Chưa gỡ bài nào; "
                                                              "hãy đợi việc đó xong rồi gỡ lại."})
                         con = db.connect()  # writable, unlike connect()

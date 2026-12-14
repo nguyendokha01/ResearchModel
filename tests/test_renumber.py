@@ -372,6 +372,61 @@ class RebuildTests(unittest.TestCase):
         self.assertTrue(any(str(a.parent) in message for a in archived))
 
 
+    def test_undo_reextract_puts_back_the_previous_files_and_is_reversible(self):
+        import os
+        from kbsys import config
+        self.make_paper()
+        wrong = 'Values were higher after washing.'
+        passages = list(db.read_jsonl(self.folder / 'passages.jsonl'))
+        for row in passages:
+            if wrong in row['text']:
+                row['section'] = 'references'
+        db.write_jsonl(self.folder / 'passages.jsonl', passages)
+        old_passages = (self.folder / 'passages.jsonl').read_bytes()
+        tier1.reextract(self.con, None, 'fixture')
+        new_passages = (self.folder / 'passages.jsonl').read_bytes()
+        self.assertNotEqual(new_passages, old_passages)
+        hist = tier1._history_dirs(self.folder)[-1]
+        card = config.STORE / 'node_cards' / 'v' / 'local_x.json'   # a carry_over copy outside the paper folder
+        db.write_json(card, {'state': 'new'})
+        (hist / 'carry_over').mkdir(exist_ok=True)
+        db.write_json(hist / 'carry_over' / 'node_cards__v__local_x.json', {'state': 'old'})
+        other = config.STORE / 'papers' / 'other' / 'tier1_history' / ('f' * 32) / 'carry_over'
+        db.write_json(other / 'node_cards__v__local_x.json', {'state': 'older'})
+        os.utime(other.parent, (hist.stat().st_mtime + 60,) * 2)
+        with self.assertRaisesRegex(RuntimeError, 'undo it first'):    # the later paper must be undone first
+            tier1.undo_reextract(self.con, 'fixture')
+        self.assertEqual(db.read_json(card), {'state': 'new'})           # refused before any write
+        other.parent.rename(other.parent.with_name('f' * 32 + '.undone'))
+        result = tier1.undo_reextract(self.con, 'fixture')
+        self.assertEqual((self.folder / 'passages.jsonl').read_bytes(), old_passages)
+        self.assertEqual(db.read_json(card), {'state': 'old'})
+        undone = hist.with_name(hist.name + '.undone')
+        self.assertTrue(undone.is_dir() and not hist.exists())
+        self.assertEqual((undone / 'replaced' / 'papers__fixture__passages.jsonl').read_bytes(), new_passages)
+        self.assertEqual(db.read_json(undone / 'replaced' / 'node_cards__v__local_x.json'), {'state': 'new'})
+        sections = {r[0] for r in self.con.execute("SELECT section FROM passages WHERE paper_id = 'fixture' AND text LIKE ?", (f'%{wrong}%',))}
+        self.assertEqual(sections, {'references'})                          # database reloaded from the old files
+
+    def test_undo_takes_the_latest_extraction_not_the_latest_folder_time(self):
+        import os
+        self.make_paper()
+        tier1.reextract(self.con, None, 'fixture')
+        tier1.reextract(self.con, None, 'fixture')
+        older, newer = tier1._history_dirs(self.folder)[-2:]
+        for d, built, t in ((older, '2026-10-01T00:00:00', 2_000_000_000), (newer, '2026-10-12T00:00:00', 1_000_000_000)):
+            meta = db.read_json(d / 'metadata.json')
+            meta['tier1']['built_at'] = built          # the extraction each archive holds
+            db.write_json(d / 'metadata.json', meta)
+            os.utime(d, (t, t))                         # a bulk rewrite left the older archive the later folder time
+        kept = newer / 'replaced' / 'papers__fixture__passages.jsonl'
+        db.write_json(kept, {'copy': 'first try'})     # an earlier undo failed after saving the current file
+        tier1.undo_reextract(self.con, 'fixture')
+        self.assertTrue(older.is_dir() and newer.with_name(newer.name + '.undone').is_dir())
+        self.assertEqual(db.read_json(self.folder / 'metadata.json')['tier1']['built_at'], '2026-10-12T00:00:00')
+        self.assertEqual(db.read_json(newer.with_name(newer.name + '.undone') / 'replaced' / kept.name), {'copy': 'first try'})
+
+
 class TextPreservationTests(unittest.TestCase):
     def test_glued_superscript_counts_as_present_in_either_spelling(self):
         def lost(old_text, *new_texts):

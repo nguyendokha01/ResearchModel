@@ -22,7 +22,6 @@ from .conform import check
 from .conform_intake import _sandbox
 from .sentences import MENTION, numbers
 
-NON_HEDGE = hedges.NON_HEDGE  # EV-06: lexicon categories that are not a hedge of the claim (one copy, in hedges.py)
 
 
 # ---------------------------------------------------------------- helpers
@@ -125,7 +124,8 @@ def must_cover_sentences_are_used(paper):
 
 @check("EV-10", "paper")
 def terms_are_canonical(paper):
-    """V9 (a result/method_detail unit without a term list, a malformed list) and a stored term the registry spells otherwise."""
+    """V9 (a result/method_detail unit without a term list, a malformed list) and a stored term whose capitalisation or
+    type the validator changes (spelling stays the paper's since EV-10 v1.7)."""
     yield from _by_code(paper, "V9")
     for item in (_validated(paper) or {}).get("normalized_terms", ()):
         if not item.get("field"):  # a `field` entry is a hedging correction or a rule fill (EV-17), not a term
@@ -140,19 +140,6 @@ def submission_fields(paper):
 
 # ---------------------------------------------------------------- EV-06: hedging on the main-claim sentence
 
-def _real_hedges(text):
-    return [h for h in hedges.uncertainty(text) if h["category"] not in NON_HEDGE]
-
-
-def _main_claim(unit, rows):
-    """The sentences that carry the claim: `hedged_sentence_ids` when the unit has them, else the cited sentence that
-    shares the most words with the statement. ponytail: a guess; replace by the stored field when G3 adds it."""
-    named = [r for r in rows if r["sentence_id"] in (unit.get("hedged_sentence_ids") or ())]
-    if named or len(rows) < 2:
-        return named or rows
-    words = set(evidence._tokens(unit.get("statement")))
-    return [max(rows, key=lambda r: len(words & set(evidence._tokens(r["text"]))))]
-
 
 @check("EV-06", "paper")
 def hedged_only_by_the_main_claim(paper):
@@ -164,14 +151,11 @@ def hedged_only_by_the_main_claim(paper):
         rows = _rows(paper, unit)
         if unit.get("hedging") != "hedged" or not rows or None in rows:
             continue
-        main = _main_claim(unit, rows)
-        hits = [h for r in main for h in hedges.uncertainty(evidence._masked(r))]
-        if any(h["category"] not in NON_HEDGE for h in hits):
-            continue
-        others = [r["sentence_id"].rsplit(":", 1)[-1] for r in rows if r not in main and _real_hedges(evidence._masked(r))]
-        if others or hits:
+        problem = evidence.hedge_problem(unit.get("statement"), unit.get("hedged_sentence_ids"), rows)
+        if problem:
+            main, others = problem
             where = main[0]["sentence_id"].rsplit(":", 1)[-1]
-            yield f"{unit['unit_id']}: hedged but claim sentence {where} " + (f"has no hedge, {others} do" if others else "only reports non-significance")
+            yield f"{unit['unit_id']}: hedged but claim sentence {where} " + (f"has no hedge, {[o.rsplit(':', 1)[-1] for o in others]} do" if others else "only reports non-significance")
 
 
 # ---------------------------------------------------------------- EV-14, EV-15: V13 and V14
@@ -256,12 +240,9 @@ def one_finding_per_unit(paper):
     for unit in paper.units:
         if unit.get("unit_type") != "result" or (unit.get("outcome") or {}).get("direction") not in ("increase", "decrease", "no_change"):
             continue
-        parts = evidence.CONTRAST.split(str(unit.get("statement") or ""))
-        for left, right in zip(parts, parts[1:]):
-            a, b = evidence.directions(left), evidence.directions(right)
-            if a and b and a.isdisjoint(b):
-                yield f"{unit['unit_id']}: direction {unit['outcome']['direction']!r} but the statement turns from {sorted(a)} to {sorted(b)}"
-                break
+        turn = evidence.bundled_turn(unit.get("statement"), unit["outcome"]["direction"])
+        if turn:
+            yield f"{unit['unit_id']}: direction {unit['outcome']['direction']!r} but the statement turns from {sorted(turn[0])} to {sorted(turn[1])}"
 
 
 @check("EV-19", "paper")

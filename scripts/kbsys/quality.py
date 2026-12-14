@@ -1,4 +1,5 @@
 """Offline extraction preflight. A clean scan is not proof of perfect PDF recognition."""
+import itertools
 import unicodedata
 
 from . import db, extract, tier1
@@ -25,6 +26,13 @@ def inspect(paper_id, scan_fonts=True):
                              'characters': [f'U+{ord(c):04X}' for c in chars]})
     if not count:
         blockers.append({'code': 'no_sentences'})
+    else:  # SX.3 gate: no page text, printed figure/table caption or symbol lost (CH-12, CH-13, CHR-09; 20 shown per code)
+        from . import conform, conform_chunk  # here: conform_chunk -> selftest -> evidence imports this module
+        paper = conform.Paper(paper_id, folder)
+        for code, check in (('text_lost', conform_chunk.page_text_is_in_sentences),
+                            ('caption_without_object', conform_chunk.printed_labels_have_objects),
+                            ('symbols_lost', conform_chunk.symbols_are_kept)):
+            blockers.extend({'code': code, 'detail': detail} for detail in itertools.islice(check(paper), 20))
     if meta.get('text_quality') in ('no_text', 'needs_ocr'):
         blockers.append({'code': 'no_readable_text'})
     sources = [('main', tier1.main_pdf(meta))]
@@ -65,4 +73,5 @@ def inspect(paper_id, scan_fonts=True):
             blockers.append({'code': 'ocr_low_confidence', 'source': page.get('source', 'main'), 'page': page.get('page')})
     return {'paper_id': paper_id, 'sentences': count, 'ready_for_analysis': not blockers,
             'blockers': blockers, 'warnings': warnings,
-            'scope': 'Known encoding/font/OCR checks only; uncertain tables require source verification.'}
+            'scope': 'Known encoding/font/OCR checks and the no-loss checks CH-12, CH-13, CHR-09 (page text, printed '
+                     'figure/table captions, symbols); uncertain tables require source verification.'}

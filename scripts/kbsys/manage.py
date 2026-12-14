@@ -150,7 +150,8 @@ def pending_reviews(con):
 def delete_paper(con, paper_id):
     """Take one paper out of the library after explicit confirmation (reversible).
 
-    Its store folder, notes, managed PDFs and review files are moved to
+    Its store folder, notes (Registry/Papers too), _Attachments/<id>/ folders, sources/*/<id>/ folders, managed PDFs
+    and review files are moved to
     knowledge_store/removed/deleted_<paper_id>_<time>/ (manifest.json lists where each came from)."""
     paper = con.execute("SELECT * FROM papers WHERE paper_id = ?", (paper_id,)).fetchone()
     if not paper:
@@ -192,6 +193,12 @@ def delete_paper(con, paper_id):
     for source in source_rows:
         if source.get("status") != "external":
             add_managed_file(source.get("path"), managed_roots)
+    for root in managed_roots:  # the paper's own folder (ingest/archive make it), supplements too: never left empty
+        if (root / paper_id).is_dir():
+            targets.add((root / paper_id).resolve())
+    registry_note = (config.VAULTS_DIR / "Registry" / "Papers" / f"{paper_id}.md").resolve()  # mother_vault._write_registry
+    if registry_note.is_file():
+        targets.add(registry_note)
 
     review_root = config.ROOT / "review" / "pending"
     for item in reviews:
@@ -208,6 +215,9 @@ def delete_paper(con, paper_id):
             vault_dir.relative_to(config.VAULTS_DIR.resolve())
         except ValueError:
             continue
+        attachments = (vault_dir / "_Attachments" / paper_id).resolve()  # result_notes figure copies
+        if attachments.is_dir() and vault_dir in attachments.parents:
+            targets.add(attachments)
         if paper_note:
             note_path = (vault_dir / "Papers" / f"{paper_note}.md").resolve()
             if note_path.is_file() and vault_dir in note_path.parents:
@@ -219,10 +229,24 @@ def delete_paper(con, paper_id):
                     targets.add(note_path)
 
     embeddings_root = (config.STORE / "embeddings").resolve()
-    embeddings = (embeddings_root / paper_id).resolve()
-    if embeddings.is_dir() and embeddings_root in embeddings.parents:
+    embeddings = (embeddings_root / "papers" / f"{paper_id}.npz").resolve()  # vectors._paper_file
+    if embeddings.is_file() and embeddings_root in embeddings.parents:
         targets.add(embeddings)
 
+    # A re-added paper must start clean: its stage records and the node cards that cite it would otherwise be
+    # reused as current (same sentence ids and text). Cards that only list it in their inventory stay valid.
+    from . import node_cards
+    for record in (config.STORE / "workflow").glob("*.json"):
+        if (db.read_json(record, {}) or {}).get("scope") == paper_id:
+            targets.add(record.resolve())
+    for path in (config.STORE / "node_cards").glob("*/*.json"):
+        if f"{paper_id}:" in path.read_text(encoding="utf-8"):
+            stored = db.read_json(path, {}) or {}
+            card = stored.get("card") if isinstance(stored.get("card"), dict) else stored
+            if any(sid.startswith(f"{paper_id}:") for sid in node_cards._card_sentence_ids(card)):
+                targets.add(path.resolve())
+
+    targets = {t for t in targets if not any(o in t.parents for o in targets)}  # a file inside a moved folder goes with it
     staged = config.STORE / "removed" / f"deleted_{paper_id}_{datetime.now():%Y%m%d_%H%M%S}"
     staged.mkdir(parents=True, exist_ok=False)
     staged_items = []

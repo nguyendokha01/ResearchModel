@@ -13,7 +13,7 @@ import time
 from datetime import datetime
 
 from . import concepts, config, db, domain, hedges, mesh, notes
-from .sentences import MENTION, numbers
+from .sentences import MENTION, _layout_interruption, numbers
 
 UNIT_TYPES = {"result", "method_detail", "interpretation", "hypothesis", "conclusion", "limitation",
               "cited_statement", "background"}
@@ -116,6 +116,41 @@ def _masked(sentence):
     for c in sentence.get("citations") or []:
         text = text[:c["start"]] + " " * (c["end"] - c["start"]) + text[c["end"]:]
     return text
+
+
+def _real_hedges(text):
+    return [h for h in hedges.uncertainty(text) if h["category"] not in hedges.NON_HEDGE]
+
+
+def main_claim(statement, hedged_ids, rows):
+    """EV-06, the one place that picks the sentences carrying a unit's main claim: `hedged_sentence_ids` when the unit
+    has them, else the cited sentence that shares the most words with the statement plus every cited sentence whose
+    hedge the statement repeats (same lexicon hit). ponytail: a guess; replace by the stored field when G3 adds it."""
+    named = [r for r in rows if r["sentence_id"] in (hedged_ids or ())]
+    if named or len(rows) < 2:
+        return named or rows
+    words = set(_tokens(statement))
+    guess = max(rows, key=lambda r: len(words & set(_tokens(r["text"]))))
+    kept = {(h["category"], h["text"].lower()) for h in _real_hedges(statement)}
+    return [r for r in rows if r is guess or kept & {(h["category"], h["text"].lower()) for h in _real_hedges(_masked(r))}]
+
+
+def hedge_problem(statement, hedged_ids, rows):
+    """EV-06 for a unit stored or sent as `hedging: hedged`: None when its main-claim sentences carry a hedge (or when no
+    lexicon word is in the unit at all: analyst judgement), else (main rows, ids of other cited sentences that are
+    hedged); the list is empty when the main claim only reports non-significance. Used by the validator and by conform."""
+    main = main_claim(statement, hedged_ids, rows)
+    hits = [h for r in main for h in hedges.uncertainty(_masked(r))]
+    if any(h["category"] not in hedges.NON_HEDGE for h in hits):
+        return None
+    others = [r["sentence_id"] for r in rows if r not in main and _real_hedges(_masked(r))]
+    return (main, others) if others or hits else None
+
+
+def full_sid(paper_id, value):
+    """The one id form rule: "S0053" and "<paper_id>:S0053" both mean the second (evidence, profiles)."""
+    value = str(value or "").strip()
+    return value if value.startswith(paper_id + ":") else f"{paper_id}:{value}"
 
 
 def _short(sid):
@@ -292,6 +327,21 @@ def _direction_matches(pattern, text):
 
 
 CONTRAST = re.compile(r"\b(?:but|while|whereas)\b", re.I)  # joins two findings in one statement (EV-18)
+# EV-18: "X was higher, but the difference was not significant" is one finding: the second half points back to the first
+BACK_REFERENCE = re.compile(r"^\s*(?:the|this|these|that)\s+(?:differences?|increases?|decreases?|changes?|trends?)\b"
+                            r"(?!\s+(?:in|of|for)\b)", re.I)  # "the change in <another measure>" is a second finding
+
+
+def bundled_turn(statement, direction):
+    """EV-18: the (left, right) direction sets of the first turn of `statement` at but / while / whereas between disjoint
+    directions, or None. A `no_change` unit whose second half is the non-significance of the first ("the difference")
+    holds one finding, not two."""
+    parts = CONTRAST.split(str(statement or ""))
+    for left, right in zip(parts, parts[1:]):
+        a, b = directions(left), directions(right)
+        if a and b and a.isdisjoint(b) and not (direction == "no_change" and b == {"no_change"} and BACK_REFERENCE.match(right)):
+            return a, b
+    return None
 
 
 def directions(text):
@@ -368,17 +418,16 @@ class PaperContext:
             sid = s["sentence_id"]
             if sid not in self.head:
                 self.head[sid], self.members[sid] = sid, [sid]
-                if s["kind"] == "text":
-                    pos += 1  # body positions: captions/table rows in between and continuation parts do not count
-            self.text_pos[sid] = pos
+                if s["kind"] == "text" and s["section"] not in NON_BODY and not _layout_interruption(s):
+                    pos += 1  # body positions: captions, table rows/text, page furniture and continuation parts do not count
+            self.text_pos[sid] = self.text_pos.get(self.head[sid], pos)  # a continuation part sits at its head's place
             nxt = s.get("continues")
             if nxt in self.sentences and nxt not in self.head:
                 self.head[nxt] = self.head[sid]
                 self.members[self.head[sid]].append(nxt)
 
     def sid(self, value):
-        value = str(value or "").strip()
-        return value if value.startswith(self.paper_id + ":") else f"{self.paper_id}:{value}"
+        return full_sid(self.paper_id, value)
 
     def grounded(self, term, strict=False):
         """Is the term in this paper? Exact (stemmed) phrase, a species or synonym-group variant,
@@ -426,7 +475,7 @@ class PaperContext:
         return 3 <= len(words) <= 6 and all(w.isalpha() for w in words) and len(initials) == len(words) and initials in toks
 
 
-_CHI = re.compile(r"\bchi[\s^-]*(?:square[d]?|2)\b", re.I)
+_CHI = concepts.CHI
 
 
 def _chi_variants(term):
@@ -460,17 +509,14 @@ def _mesh_variants(term):
 
 
 def _canonical_terms(con, registry=None):
-    """The same canonical registry used by concept links and Obsidian notes."""
+    """The registry's variant groups (grounding only: stored terms keep the paper's spelling, EV-10 v1.7)."""
     registry = registry or concepts.build_registry(con)
-    canon = {}
     groups = {}
     for record in registry.records:
         values = [record["name"], *record.get("synonyms", [])]
         for value in values:
-            canon[value.lower()] = record["name"]
             groups[value.lower()] = values
-    canon["_groups"] = groups
-    return canon
+    return {"_groups": groups}
 
 
 INTERPRETIVE = re.compile(r"\b(our|present|current|these) (study|studies|results?|findings?|data|observations?)\b|"
@@ -773,10 +819,15 @@ def _check_unit(ctx, i, unit, review_paper, err, flag, normalized, warn=None, le
             claim_ids = None
         else:
             claim_ids = [s for s in sids if s in claim_ids]  # one order (that of sentence_ids), each id once
-    claim_hedge = CLAIM_HEDGE.search(" ".join(_masked(ctx.sentences[s]) for s in claim_ids) if claim_ids else source_text)
+    claim_rows = main_claim(statement, claim_ids, sents)  # one pick for the validator and conform EV-06
+    claim_hedge = CLAIM_HEDGE.search(" ".join(_masked(r) for r in claim_rows))
     hedging = unit.get("hedging") or ("hedged" if claim_hedge else "none")  # null = not stated
     if hedging not in ("none", "hedged"):
         err(i, "V5", "hedging must be 'none' or 'hedged'")
+    elif hedging == "hedged" and (problem := hedge_problem(statement, claim_ids, sents)):
+        err(i, "V5", f"hedging 'hedged' but the claim sentence {_short(problem[0][0]['sentence_id'])} " + (
+            f"has no hedge ({[_short(s) for s in problem[1]]} do)" if problem[1] else "only reports non-significance")
+            + ": put the hedged claim sentence(s) in hedged_sentence_ids, or send hedging 'none'")
     elif claim_hedge and hedging == "none":  # corrected automatically; the wording check above stays a warning
         hedging = "hedged"
         normalized.append({"unit_index": i, "field": "hedging", "from": "none", "to": "hedged",
@@ -840,13 +891,11 @@ def _check_unit(ctx, i, unit, review_paper, err, flag, normalized, warn=None, le
         elif direction in ("increase", "decrease") and same and not up and not down:
             flag(i, "V7", f"direction '{direction}' but the source says {same.group(0)!r}")
     if utype == "result" and direction in ("increase", "decrease", "no_change"):  # EV-18: one finding per unit
-        parts = CONTRAST.split(statement)
-        for left, right in zip(parts, parts[1:]):
-            a, b = directions(left), directions(right)
-            if a and b and a.isdisjoint(b):
-                flag(i, "V7", f"bundled finding: the statement turns from {'/'.join(sorted(a))} to {'/'.join(sorted(b))}; "
-                              "split into one unit per finding, each citing the same sentence")
-                break
+        turn = bundled_turn(statement, direction)
+        if turn:
+            a, b = turn
+            flag(i, "V7", f"bundled finding: the statement turns from {'/'.join(sorted(a))} to {'/'.join(sorted(b))}; "
+                          "split into one unit per finding, each citing the same sentence")
 
     # V11: results and methods rest on data, not on a label
     if utype in ("result", "method_detail"):
@@ -868,19 +917,8 @@ def _check_unit(ctx, i, unit, review_paper, err, flag, normalized, warn=None, le
     if value_source == "table" and not any(s["kind"] == "table_row" for s in sents):
         err(i, "V12", "value_source 'table' requires citing the table row(s)")
 
-    # V9: terms, normalised to the library's canonical names
+    # V9: terms keep the paper's spelling (EV-10, answer A 2026-11-10); the registry only sets their one type
     terms = unit.get("terms") or {}
-    if utype in ("result", "method_detail"):
-        has_term = isinstance(terms, dict) and any(  # topics alone do not count (§3.2)
-            isinstance(values, list) and any(str(v).strip() for v in values)
-            for key, values in terms.items() if key != "topics")
-        if not has_term:
-            message = ("result/method_detail must provide at least one non-empty terms list among "
-                       "concepts, methods, molecules, cell_types or species")
-            if legacy_terms_warning:
-                (warn or flag)(i, "V9", message + "; stored legacy unit retained for recheck")
-            else:
-                err(i, "V9", message)
     if "terms" not in unit and utype not in ("result", "method_detail"):
         terms = {}
     if not isinstance(terms, dict):
@@ -899,7 +937,7 @@ def _check_unit(ctx, i, unit, review_paper, err, flag, normalized, warn=None, le
             value = re.sub(r"\s+", " ", value).strip()
             if not value:
                 continue
-            canonical = ctx.canonical.get(value.lower(), concepts.capitalize_first(value) if value.islower() else value)
+            canonical = concepts.capitalize_first(value) if value.islower() else value
             if canonical != value:
                 normalized.append({"unit_index": i, "from": value, "to": canonical})
             if key != "topics" and not ctx.grounded(value) and not ctx.grounded(canonical):
@@ -909,12 +947,21 @@ def _check_unit(ctx, i, unit, review_paper, err, flag, normalized, warn=None, le
         clean_terms[key] = out
 
     # Collapse spelling variants and duplicate type proposals using the shared registry.
-    collapsed = concepts.normalize_terms(clean_terms, ctx.registry, keep_rule_types=True)
+    collapsed = concepts.normalize_terms(clean_terms, ctx.registry, keep_rule_types=True, keep_spelling=True)
     for key in TERM_TYPES:
         for value in collapsed[key]:
             if value not in clean_terms[key]:
                 normalized.append({"unit_index": i, "from_type": "duplicate", "to": value})
     clean_terms = collapsed
+    # judged on the stored, registry-typed lists, so a later recheck (conform EV-09/EV-10) agrees with this one
+    if utype in ("result", "method_detail") and not any(v for key, v in clean_terms.items() if key != "topics"):
+        message = ("result/method_detail must provide at least one non-empty terms list among concepts, methods, "
+                   "molecules, cell_types or species (topics alone do not count; the registry files "
+                   f"{clean_terms.get('topics') or 'no term'} as topics)")
+        if legacy_terms_warning:
+            (warn or flag)(i, "V9", message + "; stored legacy unit retained for recheck")
+        else:
+            err(i, "V9", message)
 
     pages = sorted({s["page"] for s in sents})
     sections = sorted({s["section"] for s in sents})
@@ -928,6 +975,25 @@ def _check_unit(ctx, i, unit, review_paper, err, flag, normalized, warn=None, le
         stored["hedged_sentence_ids"] = claim_ids
     if filled_by:  # only when a field was filled (EV-17: rule or a later AI fill); crosscheck._fingerprint does not hash it
         stored["filled_by"] = filled_by
+    # AI enrichment provenance survives a repair round trip (export -> submit) only while it still holds: the entry the
+    # selftest recheck accepts (ai_enriched, cited sentences of this paper holding the field's current value)
+    from .selftest import _source_value_in_sentences  # late: selftest imports this module
+    kept = {}
+    for group, fields in (unit.get("field_provenance") or {}).items() if isinstance(unit.get("field_provenance"), dict) else ():
+        for field, prov in (fields.items() if isinstance(fields, dict) else (("*", None),)):
+            ids = prov.get("sentence_ids") if isinstance(prov, dict) else None
+            values = stored.get(group) if group in ("intervention", "model") else None
+            if (isinstance(ids, list) and ids and prov.get("source") == "ai_enriched" and isinstance(values, dict)
+                    and all(isinstance(s, str) and s in ctx.sentences for s in ids)
+                    and _source_value_in_sentences(values.get(field), ids, ctx.sentences)):
+                kept.setdefault(group, {})[field] = prov
+            else:
+                normalized.append({"unit_index": i, "field": f"field_provenance.{group}.{field}", "from": prov, "to": None,
+                                   "because": "the provenance no longer holds for the field's value"})
+    if kept:
+        stored["field_provenance"] = kept
+        if unit.get("enrichment_status"):
+            stored["enrichment_status"] = unit["enrichment_status"]
     return stored
 
 
@@ -1016,21 +1082,32 @@ def _state_path(paper_id):
     return db.paper_dir(paper_id) / "analysis_state.json"
 
 
-def submit(con, paper_id, submission, max_attempts=None):
+def submit(con, paper_id, submission, max_attempts=None, redo=False):
     """Validate, store what passed, and say what to do next. Caller commits.
 
     Each submission is the complete analysis of the paper (corrections included). While there
     are rejected units or uncovered sentences, the agent gets them back (status needs_fix).
-    After `max_attempts` submissions, whatever is still wrong goes to the Review Queue."""
+    After `max_attempts` submissions, whatever is still wrong goes to the Review Queue.
+    A paper whose analysis is done or review is final: refused without a write (status refused) unless the
+    researcher's ``redo`` (CLI submit-analysis --redo); recheck-analysis reopens one under newer rules (needs_fix), and
+    source drift (V14, after a re-extraction) makes it stale like a stale node card."""
+    cfg = config.load()
+    max_attempts = max_attempts or (cfg.get("analysis") or {}).get("max_attempts", 3)
+    state = db.read_json(_state_path(paper_id), {}) or {}
+    stale = any(isinstance(f, dict) and f.get("code") == "V14" for f in state.get("flags") or ())
+    if state.get("status") in ("done", "review") and not (redo or stale):
+        code, why = (("accepted_final", "The analysis of this paper is done; accepted analyses are final.")
+                     if state["status"] == "done" else
+                     ("fix_limit", f"The paper used its {state.get('attempt')} attempts and went to review; it stays an exception."))
+        return {"ok": False, "status": "refused", "attempt": state.get("attempt"), "max_attempts": max_attempts,
+                "errors": [{"code": code, "message": why + " Only the researcher reopens it (kb.py submit-analysis --redo)."}],
+                "next_step": "Nothing stored. Do not submit this paper again; move on to the next paper."}
     from . import quality
     preflight = quality.inspect(paper_id)
     if not preflight["ready_for_analysis"]:
         db.write_json(db.paper_dir(paper_id) / "analysis_quality.json", preflight)
-        raise ValueError("Extraction needs font/OCR repair; see analysis_quality.json. No analysis was replaced.")
-    cfg = config.load()
-    max_attempts = max_attempts or (cfg.get("analysis") or {}).get("max_attempts", 3)
+        raise ValueError("Extraction needs font/OCR repair or lost text, captions or symbols back; see analysis_quality.json. No analysis was replaced.")
     folder = db.paper_dir(paper_id)
-    state = db.read_json(_state_path(paper_id), {}) or {}
     attempt = 1 if state.get("status") in (None, "done", "review") else state.get("attempt", 0) + 1
     result, accepted, rejected = validate(con, paper_id, submission)
     blocking = _blocking(result["errors"])
@@ -1044,7 +1121,7 @@ def submit(con, paper_id, submission, max_attempts=None):
         status = "needs_fix"
 
     now = datetime.now().isoformat(timespec="seconds")
-    stored = 0
+    stored = []
     if not blocking:  # a submission-level error (e.g. no classification) stores nothing
         stored = _store(con, paper_id, submission, result, accepted, attempt, status, now)
     db.write_json(_state_path(paper_id), {"attempt": attempt, "max_attempts": max_attempts, "status": status,
@@ -1067,7 +1144,7 @@ def submit(con, paper_id, submission, max_attempts=None):
     if blocking:
         next_step = "Nothing stored: fix the submission-level errors (unit_index 0) and submit again. " + next_step
     return {"ok": status == "done", "status": status, "attempt": attempt, "max_attempts": max_attempts,
-            "accepted_units": stored, "flagged_units": sum(1 for a in accepted if a["status"] == "flagged"),
+            "accepted_units": len(stored), "flagged_units": sum(1 for r in stored if r["status"] == "flagged"),
             "rejected_units": len(rejected), "errors": result["errors"], "flags": result["flags"],
             "coverage_missing": result["coverage_missing"], "normalized_terms": result["normalized_terms"],
             "next_step": next_step}
@@ -1080,11 +1157,13 @@ def _store(con, paper_id, submission, result, accepted, attempt, status, now):
     submitted_indices = {}
     for seq, unit in enumerate(accepted, start=1):
         submitted_indices[unit.get("_validation_unit_index", seq)] = seq
-        unit = {key: value for key, value in unit.items() if key != "_validation_unit_index"}
         records.append({"unit_id": f"{paper_id}:E{seq:04d}", "seq": seq, **unit, "analyst": analyst,
                         "attempt": attempt, "created_at": now})
     from . import review_policy
     records, aliases = review_policy.deduplicate(records)
+    _attach_v13(paper_id, records, result)  # its flag names the submitted unit (_validation_unit_index), as V1-V12 do
+    for r in records:
+        r.pop("_validation_unit_index", None)
     seqs = {r['unit_id']: r['seq'] for r in records}
     for sentence in result.get('summary') or []:
         sentence['units'] = list(dict.fromkeys(seqs.get(aliases.get(f"{paper_id}:E{i:04d}", f"{paper_id}:E{i:04d}"), i)
@@ -1096,14 +1175,13 @@ def _store(con, paper_id, submission, result, accepted, attempt, status, now):
                 if v not in terms[key]:
                     terms[key].append(v)
     registry = concepts.build_registry(con)
-    canonical = _canonical_terms(con)
     for t in _as_list(submission.get("topics")) or []:
         value = re.sub(r"\s+", " ", t).strip() if isinstance(t, str) else ""
         if value:
-            value = canonical.get(value.lower(), concepts.capitalize_first(value) if value.islower() else value)
+            value = concepts.capitalize_first(value) if value.islower() else value
             if value.lower() not in {x.lower() for x in terms["topics"]}:
                 terms["topics"].append(value)
-    terms = concepts.normalize_terms(terms, registry, keep_rule_types=True)
+    terms = concepts.normalize_terms(terms, registry, keep_rule_types=True, keep_spelling=True)
     analysis = {
         "version": 2, "analyst": analyst, "analysed_at": now[:10], "status": status, "attempt": attempt,
         "classification": submission.get("classification"),
@@ -1134,15 +1212,14 @@ def _store(con, paper_id, submission, result, accepted, attempt, status, now):
                  "updated_at": config.now()})
     db.write_json(folder / "metadata.json", meta)
     relink = db.reload_paper(con, paper_id)
-    from . import concept_notes  # local import: concept_notes depends on notes/concepts
     for vault in meta.get("vaults", []):
         notes.write_paper_note(meta, vault)
         notes.ensure_analysis_stubs(meta, vault)
-    affected = (relink or {}).get("affected_concepts", [])  # only these concept notes (+ ancestors) can differ
+    # Concept notes are left to `steps connect` / `notes` (both refresh every concept note of the vault): refreshing the
+    # affected ones here held the writer lock ~30 min for a 19-page paper, past the MCP client timeout (NP.3, B).
     for vault in sorted(set(meta.get("vaults", [])) | set((relink or {}).get("affected_vaults", []))):
         notes.ensure_linked_stubs(con, vault)
-        concept_notes.refresh(con, vault, concept_ids=affected)
-    return len(records)
+    return records
 
 
 def resolve_unit(con, unit_id):
@@ -1332,6 +1409,40 @@ def repair_report(paper_id):
     return lines
 
 
+def _attach_v13(paper_id, units, result, stored=None):
+    """V13 is an independent second-model review. Its durable source is a separate machine report, so a submit and a
+    recheck both reproduce its flags on units whose id and fingerprint still match (crosscheck.results_for); a changed
+    unit waits for a new crosscheck. `stored` (recheck only, same order as `units`) keeps a unit's earlier V13 flag."""
+    from . import crosscheck
+    v13 = crosscheck.results_for(paper_id, units)
+    v13_flags = []
+    for index, unit in enumerate(units, start=1):
+        review = v13.get(unit.get("unit_id"))
+        previous_v13 = [flag for flag in stored[index - 1].get("flags", []) if flag.get("code") == "V13"] if stored else []
+        if not review:
+            # A missing or stale second-model result is not evidence that the old
+            # verification flag was wrong. Keep it visible until a current review replaces it.
+            if previous_v13:
+                unit["flags"] = [flag for flag in unit.get("flags", []) if flag.get("code") != "V13"] + previous_v13
+                unit["status"] = "flagged"
+                v13_flags.extend(previous_v13)
+            continue
+        unit["flags"] = [flag for flag in unit.get("flags", []) if flag.get("code") != "V13"]
+        if unit.get("status") == "flagged" and previous_v13 and not unit["flags"]:
+            unit["status"] = "ok"
+        if review.get("verdict") not in ("partly", "not_supported"):
+            continue
+        verdict = review["verdict"]
+        flag = {"unit_index": unit.get("_validation_unit_index", index), "code": "V13", "severity": "flag",
+                "message": f"Independent verifier: {verdict}. {review.get('reason', '')}".strip()}
+        unit["flags"] = [f for f in unit.get("flags", []) if f.get("code") != "V13"] + [flag]
+        unit["status"] = "flagged"
+        v13_flags.append(flag)
+    if v13_flags:
+        result["flags"] = [f for f in result["flags"] if f.get("code") != "V13"] + v13_flags
+    return v13, v13_flags
+
+
 def recheck(con, paper_id):
     """Run and persist the current checks without dropping stored evidence units.
 
@@ -1355,35 +1466,7 @@ def recheck(con, paper_id):
         stored, accepted, rejected, result["flags"], current_sentences=current_sentences, paper_id=paper_id)
     if retained_flags:
         result["flags"].extend(retained_flags)
-    # V13 is an independent second-model review. Its durable source is a separate
-    # machine report so routine V1-V12 rechecks can reproduce these flags.
-    from . import crosscheck
-    v13 = crosscheck.results_for(paper_id, refreshed)
-    v13_flags = []
-    for index, unit in enumerate(refreshed, start=1):
-        review = v13.get(unit.get("unit_id"))
-        previous_v13 = [flag for flag in stored[index - 1].get("flags", []) if flag.get("code") == "V13"]
-        if not review:
-            # A missing or stale second-model result is not evidence that the old
-            # verification flag was wrong. Keep it visible until a current review replaces it.
-            if previous_v13:
-                unit["flags"] = [flag for flag in unit.get("flags", []) if flag.get("code") != "V13"] + previous_v13
-                unit["status"] = "flagged"
-                v13_flags.extend(previous_v13)
-            continue
-        unit["flags"] = [flag for flag in unit.get("flags", []) if flag.get("code") != "V13"]
-        if unit.get("status") == "flagged" and previous_v13 and not unit["flags"]:
-            unit["status"] = "ok"
-        if review.get("verdict") not in ("partly", "not_supported"):
-            continue
-        verdict = review["verdict"]
-        flag = {"unit_index": index, "code": "V13", "severity": "flag",
-                "message": f"Independent verifier: {verdict}. {review.get('reason', '')}".strip()}
-        unit["flags"] = [f for f in unit.get("flags", []) if f.get("code") != "V13"] + [flag]
-        unit["status"] = "flagged"
-        v13_flags.append(flag)
-    if v13_flags:
-        result["flags"] = [f for f in result["flags"] if f.get("code") != "V13"] + v13_flags
+    v13, v13_flags = _attach_v13(paper_id, refreshed, result, stored)
     # V14 (source drift) is sticky like V13: the refreshed quote now matches the current sentence, so only the
     # flag remembers that the unit was made from different source text. It ends when the unit is re-analysed.
     v14_flags = []
@@ -1579,7 +1662,7 @@ def finish(con, paper_id, fields):
     result = submit(con, paper_id, submission)
     if result["status"] in ("done", "review"):
         _draft_path(paper_id).unlink(missing_ok=True)
-    else:
+    elif result["status"] == "needs_fix":
         result["next_step"] = ("Use add_units for the uncovered sentences (or skip_sentences with reasons), "
                                "remove_units for units with errors and add them corrected, then call "
                                "finish_analysis again. Unit numbers in errors are draft numbers. " + result["next_step"])

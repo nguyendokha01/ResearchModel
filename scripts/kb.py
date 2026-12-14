@@ -183,6 +183,11 @@ def cmd_reextract(args, cfg, con):
             if args.dry_run:
                 _out_json(tier1.reextract_dry_run(con, cfg, pid))
                 continue
+            if getattr(args, "undo", False):
+                _out_json(tier1.undo_reextract(con, pid))
+                con.commit()
+                done.append(pid)
+                continue
             info, how = tier1.reextract(con, cfg, pid)
             con.commit()
             print(f"{pid}: {info['sentences']} sentences, {info['references']} references, "
@@ -250,12 +255,14 @@ def cmd_submit_analysis(args, cfg, con):
                    "would_reject": len(rejected), "blocking": blocking, **result})
         sys.exit(2 if blocking else 0)
     try:
-        result = evidence.submit(con, args.paper_id, submission)
+        result = evidence.submit(con, args.paper_id, submission, redo=args.redo)
     except (FileNotFoundError, ValueError) as error:  # unknown paper, or no sentence ids yet
         sys.exit(str(error))
     con.commit()
+    from kbsys import mcp_server
+    result = mcp_server._with_profiles(args.paper_id, result)  # the repair route also names the profiles still waiting
     _out_json(result)
-    sys.exit(0 if result["status"] != "needs_fix" else 2)
+    sys.exit(0 if result["status"] in ("done", "review") else 2)
 
 
 def cmd_reset_analysis(args, cfg, con):
@@ -450,7 +457,7 @@ def cmd_discussion(args, cfg, con):
     else:  # pack: rules + evidence items to paste into an AI without MCP (ChatGPT web, ...)
         out = agent_tasks.answer_prompt(con, cfg, args.question, args.query or [args.question], "evidence4", vault)
         items = "\n\n".join((p.get("user") or "").split("Answer format (JSON):")[0].rstrip() for p in out["prompts"])
-        print(out["answer_protocol"] + "\n\n---\n\n" + (items or "Not found in the current library."))
+        print(discussions.protocol() + "\n\n---\n\n" + (items or "Not found in the current library."))
 
 
 def cmd_release(args, cfg, con):
@@ -498,13 +505,21 @@ def cmd_init(args, cfg, con):
 
 def cmd_mcp_config(args, cfg, con):
     from kbsys import mcp_setup
-    if args.install:
-        try:
-            _out_json(mcp_setup.install(args.install, args.tools))
-        except ValueError as e:
-            sys.exit(f"Chưa cài được: {e}")
-    else:
+    if args.install is None and args.install_file is None and not args.menu:
         print(mcp_setup.report_text(args.tools))
+        return
+    try:
+        result = (mcp_setup.menu() if args.menu
+                  else mcp_setup.install_file(args.install_file, args.tools) if args.install_file is not None
+                  else mcp_setup.install(args.install, args.tools))
+    except (ValueError, OSError) as e:
+        sys.exit(f"Chưa cài được: {e}")
+    except EOFError:   # Ctrl+Z at a question
+        sys.exit("Đã dừng, chưa thay đổi gì.")
+    if result:
+        _out_json(result)
+        if args.menu:
+            print("Xong. Tắt hẳn ứng dụng AI đó rồi mở lại để nó nối với kho.")
 
 
 def cmd_enrich_interventions(args, cfg, con):
@@ -786,10 +801,18 @@ def cmd_restore_source(args, cfg, con):
     print(manage.move_source(con, args.paper_id, restore=True))
 
 
+def cmd_remove_paper(args, cfg, con):
+    job = library.running_job()  # checked under the writer lock, like the Library "Xóa bài" button
+    if job:
+        raise ValueError(f"Đang chạy việc '{job.get('action')}' của trang Thư viện. Chưa gỡ bài nào; "
+                         "hãy đợi việc đó xong rồi gỡ lại.")
+    _out_json(manage.delete_paper(con, args.paper_id))
+
+
 def cmd_demo3(args, cfg, con):
     vault = getattr(args, 'vault', None) or config.default_vault(cfg)
     if args.command == 'steps':
-        _out_json(workflow.status() if args.status else pipeline.run(con, cfg, vault, args.step, limit=args.limit,
+        _out_json(workflow.status(args.full) if args.status else pipeline.run(con, cfg, vault, args.step, limit=args.limit,
                                                                    structured_ai=args.structured_ai, structured_max_chunks=args.max_chunks))
     elif args.command == 'run-all':
         report = pipeline.run_all(con, cfg, vault, ai=args.ai, until=args.until)
@@ -806,7 +829,7 @@ def cmd_demo3(args, cfg, con):
         _out_json(structure.structured_status(args.paper_id))
     elif args.command == 'structured-submit':
         reply = json.loads(Path(args.file).read_text(encoding='utf-8-sig'))
-        _out_json(structure.submit_structured(con, args.paper_id, args.task_id, args.chunk_id, reply, args.analyst))
+        _out_json(structure.submit_structured(con, args.paper_id, args.task_id, args.chunk_id, reply, args.analyst, redo=args.redo))
     elif args.command == 'structured-run':
         from kbsys import analysis_runner
         _out_json(analysis_runner.run_structured(con, args.paper_id, args.kind, args.ai, args.max_chunks,
@@ -819,10 +842,10 @@ def cmd_demo3(args, cfg, con):
         _out_json(structure.prepare_protocol(args.paper_id))
     elif args.command == 'submit-protocol-profile':
         reply = json.loads(Path(args.file).read_text(encoding='utf-8-sig'))
-        _out_json(structure.submit_protocol(con, args.paper_id, reply, args.analyst))
+        _out_json(structure.submit_protocol(con, args.paper_id, reply, args.analyst, args.redo))
     elif args.command == 'submit-section-profile':
         reply = json.loads(Path(args.file).read_text(encoding='utf-8-sig'))
-        _out_json(structure.submit_profile(con, args.paper_id, reply, args.analyst))
+        _out_json(structure.submit_profile(con, args.paper_id, reply, args.analyst, args.redo))
     elif args.command == 'neural-search':
         _out_json(neural.search(vault, args.query, args.hops))
     elif args.command == 'neural-prepare':
@@ -844,6 +867,7 @@ def main():
     p.add_argument('--vault')
     p.add_argument('--limit', type=int)
     p.add_argument('--status', action='store_true')
+    p.add_argument('--full', action='store_true', help='with --status: whole checkpoint files (result, fingerprints), not the summary rows')
     p.add_argument('--structured-ai', action='store_true', help='explicitly run bounded structured input AI before evidence')
     p.add_argument('--max-chunks', type=int, default=1)
     p.set_defaults(func=cmd_demo3)
@@ -869,6 +893,7 @@ def main():
     for name in ('paper_id', 'task_id', 'chunk_id', 'file'):
         p.add_argument(name)
     p.add_argument('--analyst', default='codex')
+    p.add_argument('--redo', action='store_true', help='researcher only: replace an accepted profile or pass the fix limit')
     p.set_defaults(func=cmd_demo3)
     p = sub.add_parser('structured-run', help='optional explicit per-paper structured AI; no answer fallback')
     p.add_argument('paper_id')
@@ -890,6 +915,7 @@ def main():
     p.add_argument('paper_id')
     p.add_argument('file')
     p.add_argument('--analyst', default='codex')
+    p.add_argument('--redo', action='store_true', help='researcher only: replace an accepted profile or pass the fix limit')
     p.set_defaults(func=cmd_demo3)
     p = sub.add_parser('protocol-profile', help='source context for complete protocol extraction')
     p.add_argument('paper_id')
@@ -898,6 +924,7 @@ def main():
     p.add_argument('paper_id')
     p.add_argument('file')
     p.add_argument('--analyst', default='codex')
+    p.add_argument('--redo', action='store_true', help='researcher only: replace an accepted profile or pass the fix limit')
     p.set_defaults(func=cmd_demo3)
     for command in ('neural-search', 'neural-prepare', 'compare-protocols'):
         p = sub.add_parser(command)
@@ -971,6 +998,7 @@ def main():
     p.add_argument("paper_id", nargs="?")
     p.add_argument("--all", action="store_true")
     p.add_argument("--dry-run", action="store_true", help="preview old-to-new sentence mapping without writes")
+    p.add_argument("--undo", action="store_true", help="put back the files of the paper's newest re-extraction (tier1_history); newest paper first")
     p.set_defaults(func=cmd_reextract)
 
     p = sub.add_parser("attach-supplement", help="copy a supplementary PDF/CSV to a paper and index it")
@@ -990,6 +1018,7 @@ def main():
     p.add_argument("paper_id")
     p.add_argument("file", nargs="?", help="JSON file (default: analysis_v2.draft.json in the paper folder)")
     p.add_argument("--dry-run", action="store_true", help="run every check (~30 s) and store nothing")
+    p.add_argument("--redo", action="store_true", help="researcher only: replace a done or review analysis")
     p.set_defaults(func=cmd_submit_analysis)
 
     p = sub.add_parser("reset-analysis", help="remove a paper's AI analysis (kept in analysis_history)")
@@ -1092,9 +1121,14 @@ def main():
     p.add_argument("--topic", help="text for the new vault's Home note")
     p.set_defaults(func=cmd_init)
 
-    p = sub.add_parser("mcp-config", help="print MCP connection settings for AI apps (Claude, Codex, Gemini, Cursor)")
-    p.add_argument("--install", choices=["claude-desktop", "codex", "gemini-cli", "cursor"],
-                   help="merge into that app's config file (a backup is saved first)")
+    p = sub.add_parser("mcp-config", help="print MCP connection settings for AI apps (list: mcp_setup.CLIENTS)")
+    where = p.add_mutually_exclusive_group()
+    where.add_argument("--install", metavar="APP", help="name or menu number from the printed list: merge into that app's "
+                       "config file (a backup is saved first)")
+    where.add_argument("--install-file", metavar="PATH", help="any other app's JSON config: merge {\"mcpServers\": "
+                       "{\"biomedical-kb\": ...}} (backup first)")
+    where.add_argument("--menu", action="store_true", help="ask the toolset and the app on the console (the .bat runs "
+                       "this, so cmd never parses typed text)")
     p.add_argument("--tools", choices=["all", "brainstorm"], default="all", help="brainstorm = only the brainstorm toolset (printed snippets and --install)")
     p.set_defaults(func=cmd_mcp_config)
 
@@ -1242,6 +1276,9 @@ def main():
     p = sub.add_parser("restore-source", help="restore an archived PDF to sources/active")
     p.add_argument("paper_id")
     p.set_defaults(func=cmd_restore_source)
+    p = sub.add_parser("remove-paper", help="take one paper out of the library (reversible: knowledge_store/removed/)")
+    p.add_argument("paper_id")
+    p.set_defaults(func=cmd_remove_paper)
 
     for name, module, text in (
             ("node-card", "node_cards", "AI node cards: task NAME --vault V | submit NAME FILE --vault V --analyst A | pending --vault V | show NAME --vault V"),
@@ -1261,6 +1298,8 @@ def main():
     args = parser.parse_args()
     if args.command == "reextract" and not (args.all or args.paper_id):
         parser.error("reextract needs a paper_id or --all")
+    if args.command == "reextract" and args.undo and (args.all or args.dry_run or not args.paper_id):
+        parser.error("reextract --undo takes one paper_id (no --all, no --dry-run)")
     if args.command == "enrich-interventions" and not (args.all or args.paper_id):
         args.all = True
     cfg = config.load()

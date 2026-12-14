@@ -67,7 +67,9 @@ class VaultPluginTests(unittest.TestCase):
             specs = vault_plugins.approved()
         finally:
             self.approved.start()
-        self.assertEqual(set(specs), {"dataview", "extended-graph"})
+        self.assertEqual(set(specs), {"dataview", "extended-graph", "obsidian-importer"})  # Importer: researcher 2026-11-09
+        self.assertEqual(specs["obsidian-importer"]["repo"], "obsidianmd/obsidian-importer")
+        self.assertNotIn("default_settings", specs["obsidian-importer"])
         for spec in specs.values():
             self.assertTrue(all(len(h) == 64 for h in spec["files"].values()))
         self.assertFalse(specs["dataview"]["default_settings"]["enableDataviewJs"])

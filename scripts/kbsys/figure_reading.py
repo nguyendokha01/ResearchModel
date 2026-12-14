@@ -31,8 +31,19 @@ _NUMBER = re.compile(
 _QUANTITY = r"(?!(?:Day|Week|Group|Dose|Sample|Well|Passage|Patient|Case|Cell|Line|Batch|Run|Trial|Figure|Table|Panel)-)"
 _LABEL = re.compile(r"\b(?:Fig(?:ure)?s?\.?|Tables?|Panels?)\s*S?\d+[A-Za-z]?(?:\s*[-–,]\s*S?\d+[A-Za-z]?(?![\d.%]))*"
                     r"|(?-i:\b" + _QUANTITY + r"[A-Z][A-Za-z]+-\d+[A-Za-z0-9]*\b|\b\d+[A-Z]{1,2}\b(?![.,]?\d))", re.I)
-# Digits inside a name (SIRT2/5/6, Tuj-1, 5,6-dihydro...) are not a quantity.
-_NAME_NUMBER = re.compile(r"\b" + _QUANTITY + r"\w*[A-Za-z]\w*(?:[-/,]\d+)+|\b\d+(?:,\d+)*-[A-Za-z]")
+# Digits inside a name (SIRT2/5/6, Tuj-1, 5,6-dihydro...) are not a quantity; "5-fold", "24-hour" are.
+_NAME_NUMBER = re.compile(r"\b" + _QUANTITY + r"\w*[A-Za-z]\w*(?:[-/,]\d+)+"
+                          r"|\b\d+(?:,\d+)*-(?!(?i:fold|times|h|hrs?|hours?|min|minutes?|days?|weeks?|months?|years?)\b)[A-Za-z]")
+# An accession (XM_004018968.4, stored by the extraction as "XM 004018968.4 _") is a name too.
+_ACCESSION = re.compile(r"\b[A-Z]{1,4}(?:_\d+|\s\d{6,})(?:\.\d+)?")
+
+
+def _claim_numbers(text):
+    """The numbers a note or the summary claims: labels, digits inside names and accessions are not numbers.
+    One definition for caption_consistency notes and the summary."""
+    return _number_tokens(_ACCESSION.sub(" ", _NAME_NUMBER.sub(" ", _LABEL.sub(" ", text))))
+
+
 _RESULT_SECTIONS = {
     "result", "results", "results_discussion", "results_and_discussion",
     "resultsdiscussion", "result_and_discussion",
@@ -180,7 +191,8 @@ INSTRUCTIONS = (
     "Never estimate bar heights as exact numbers. A value read from a plot axis "
     "is approximate and must include the axis reading. Copy panel labels exactly. "
     "Keep captions with their data. Do not replace or rewrite text evidence; "
-    "report caption consistency separately."
+    "report caption consistency separately. If the crop does not show the whole object (rows or columns cut, "
+    'another object), reply only {"crop_wrong": true, "note": "<what the crop shows or misses>"}.'
 )
 
 
@@ -194,6 +206,14 @@ def task(paper_id, object_id):
     mentions = [_sentence_ref(row) for row in _mention_sentences(paper_id, bundle, rows)]
     data = [_sentence_ref(row) for row in bundle.get("data") or []]
     allowed = sorted({row["sentence_id"] for row in captions + mentions + data if row.get("sentence_id")})
+    digest = _cited_digest(captions, mentions)
+    seen = set()  # a sentence is sent once, in its first group (captions, mentions, table data)
+
+    def once(rows):
+        fresh = [row for row in rows if row.get("sentence_id") not in seen]
+        seen.update(row.get("sentence_id") for row in fresh)
+        return fresh
+    captions, mentions, data = once(captions), once(mentions), once(data)
     return {
         "schema_version": VERSION,
         "paper_id": paper_id,
@@ -203,17 +223,13 @@ def task(paper_id, object_id):
         "crop_path": str(crop_path),
         "crop_sha256": crop_sha256,
         "caption_sentences": captions,
-        "caption": captions,
         "mention_sentences": mentions,
-        "text_sentences": mentions,
-        "mentions": mentions,
         "table_extraction": bundle.get("table"),
-        "table": bundle.get("table"),
         "table_data_sentences": data,
         "source_locator": bundle.get("source_locator"),
         "allowed_sentence_ids": allowed,
         "source_revision": _revision(folder),
-        "cited_text_sha256": _cited_digest(captions, mentions),
+        "cited_text_sha256": digest,
         "media_revision": bundle.get("source_locator", {}).get("revision"),
         "instructions": INSTRUCTIONS,
         "reply_format": _reply_format(),
@@ -271,7 +287,7 @@ def _validate_reply(reply, payload):
     checks = reply.get("caption_consistency")
     if not isinstance(checks, list):
         raise ValueError("caption_consistency must be a list")
-    for check in checks:
+    for index, check in enumerate(checks):
         if not isinstance(check, dict):
             raise ValueError("Each caption consistency item must be an object")
         sid = check.get("claim_sentence_id")
@@ -288,11 +304,11 @@ def _validate_reply(reply, payload):
         available = _number_tokens(cited) | panel_numbers
         # A note may say "41.67" for a source "41.67%": compare the numbers, not the % sign.
         # Labels are not claims: "Figure 1", "panel 2", SSEA-3 / IL-6 / Tuj-1, time-point labels such as "2W".
-        claims = _LABEL.sub(" ", note)
-        missing = {token for token in _number_tokens(claims) if token[0] not in {n for n, _ in available}}
+        missing = {token for token in _claim_numbers(note) if token[0] not in {n for n, _ in available}}
         if missing:
             shown = ", ".join(number + suffix for number, suffix in sorted(missing))
-            raise ValueError(f"Invented number in caption_consistency note: {shown}")
+            raise ValueError(f"Invented number in caption_consistency note: {shown} "
+                             f"(caption_consistency[{index}], claim_sentence_id {sid})")
     summary = reply.get("summary")
     if not isinstance(summary, dict) or not isinstance(summary.get("text"), str) or not isinstance(summary.get("panel_refs"), list):
         raise ValueError("summary must contain text and panel_refs")
@@ -300,8 +316,10 @@ def _validate_reply(reply, payload):
     shown = [row.get("text", "") for key in ("caption_sentences", "mention_sentences", "table_data_sentences") for row in payload[key]]
     shown += [str(panel.get(key) or "") for panel in panels for key in ("measure", "unit", "groups")]
     shown += [str(v.get("group") or "") for panel in panels for v in panel["values"]]
+    shown += [f"{m.get('mark') or ''} {m.get('legend_meaning') or ''}" if isinstance(m, dict) else str(m)  # a printed mark ("P=0.009")
+              for panel in panels if isinstance(panel.get("significance_marks"), list) for m in panel["significance_marks"]]
     known = {n for text in shown for n, _ in _number_tokens(text)} | {n for n, _ in panel_numbers}
-    missing = {n for n, _ in _number_tokens(_NAME_NUMBER.sub(" ", _LABEL.sub(" ", summary["text"])))} - known
+    missing = {n for n, _ in _claim_numbers(summary["text"])} - known
     if missing:
         raise ValueError(f"Invented number in summary: {', '.join(sorted(missing))}")
     return reply
@@ -316,37 +334,53 @@ def _reading_path(paper_id, object_id):
     return folder / "figure_readings" / f"{local}.json"
 
 
-def submit(paper_id, object_id, reply, analyst):
-    """Validate and atomically store one current visual reading."""
+def _stop(paper_id, prepared):
+    """(counts file, key, source revision, has a current reading) of one object for workflow.ai_submit / ai_refusal."""
+    try:
+        saved = load(paper_id, prepared["object_id"])
+    except ValueError:  # a damaged stored reading is no accepted one
+        saved = None
+    return (_folder(paper_id) / workflow.AI_SUBMITS, "figure:" + prepared["object_id"],
+            f"{prepared['crop_sha256']}:{prepared['cited_text_sha256']}", bool(saved and not saved["stale"]))
+
+
+def submit(paper_id, object_id, reply, analyst, redo=False):
+    """Validate and atomically store one current visual reading. Refused without a write (workflow.Refused, unless the
+    researcher's ``redo``): an object with a current reading, or after FIX_LIMIT failed submits on this crop and source."""
     if not isinstance(analyst, str) or not analyst.strip():
         raise ValueError("Analyst is required")
     with workflow.writer_lock():
         prepared = task(paper_id, object_id)
-        reply = _validate_reply(reply, prepared)
-        report = {
-            **reply,
-            "schema_version": VERSION,
-            "paper_id": prepared["paper_id"],
-            "object_id": prepared["object_id"],
-            "kind": prepared["kind"],
-            "label": prepared["label"],
-            "analyst": analyst,
-            "timestamp": config.now(),
+        return workflow.ai_submit(*_stop(paper_id, prepared), redo, lambda: _store(paper_id, prepared, reply, analyst))
+
+
+def _store(paper_id, prepared, reply, analyst):
+    # the writer lock is held by submit
+    reply = _validate_reply(reply, prepared)
+    report = {
+        **reply,
+        "schema_version": VERSION,
+        "paper_id": prepared["paper_id"],
+        "object_id": prepared["object_id"],
+        "kind": prepared["kind"],
+        "label": prepared["label"],
+        "analyst": analyst,
+        "timestamp": config.now(),
+        "crop_sha256": prepared["crop_sha256"],
+        "source_revision": prepared["source_revision"],
+        "cited_text_sha256": prepared["cited_text_sha256"],
+        "red_warning_candidate": any(
+            item.get("status") == "inconsistent" for item in reply["caption_consistency"]
+        ),
+        "provenance": {
+            "crop_path": prepared["crop_path"],
             "crop_sha256": prepared["crop_sha256"],
             "source_revision": prepared["source_revision"],
-            "cited_text_sha256": prepared["cited_text_sha256"],
-            "red_warning_candidate": any(
-                item.get("status") == "inconsistent" for item in reply["caption_consistency"]
-            ),
-            "provenance": {
-                "crop_path": prepared["crop_path"],
-                "crop_sha256": prepared["crop_sha256"],
-                "source_revision": prepared["source_revision"],
-                "caption_sentence_ids": [row["sentence_id"] for row in prepared["caption_sentences"]],
-                "mention_sentence_ids": [row["sentence_id"] for row in prepared["mention_sentences"]],
-            },
-        }
-        workflow.atomic_json(_reading_path(paper_id, prepared["object_id"]), report)
+            "caption_sentence_ids": [row["sentence_id"] for row in prepared["caption_sentences"]],
+            "mention_sentence_ids": [row["sentence_id"] for row in prepared["mention_sentences"]],
+        },
+    }
+    workflow.atomic_json(_reading_path(paper_id, prepared["object_id"]), report)
     return {"ok": True, **report}
 
 
@@ -504,14 +538,15 @@ def _label_patterns(bundle):
         supplement = match.group(2).upper() == "S"
         prefix = r"(?:supplementary\s+)?" if supplement else r""
         suffix = r"\s*S" if supplement else r""
+        word = "table" if match.group(1).upper() == "T" else r"fig(?:ure)?"  # a Table 1 sentence is not a Figure 1 mention
         patterns.append(re.compile(
-            r"(?<![A-Za-z0-9])" + prefix + r"(?:fig(?:ure)?|table)\s*\.?\s*" + suffix +
+            r"(?<![A-Za-z0-9])" + prefix + word + r"\s*\.?\s*" + suffix +
             re.escape(number) + r"(?![A-Za-z0-9])", re.I))
         # A supplementary caption is sometimes written as "Figure S1" without
         # the word supplementary.
         if supplement:
             patterns.append(re.compile(
-                r"(?<![A-Za-z0-9])(?:fig(?:ure)?|table)\s*\.?\s*S" +
+                r"(?<![A-Za-z0-9])" + word + r"\s*\.?\s*S" +
                 re.escape(number) + r"(?![A-Za-z0-9])", re.I))
     return patterns
 
@@ -768,12 +803,16 @@ def _analyst(settings):
     return f"{settings['provider']}/{answer.model_of(settings) or 'default'}"
 
 
-def run(paper_id, object_id, provider=None, model=None, reasoning=None, max_attempts=3, timeout=None):
+def run(paper_id, object_id, provider=None, model=None, reasoning=None, max_attempts=workflow.FIX_LIMIT, timeout=None):
     """Run a configured vision provider for one verified figure/table crop."""
     if not isinstance(max_attempts, int) or max_attempts < 1:
         raise ValueError("max_attempts must be at least 1")
     started = time.monotonic()
     payload = task(paper_id, object_id)
+    refusal = workflow.ai_refusal(*_stop(paper_id, payload))  # before any paid call, as submit would after it
+    if refusal:
+        return {"ok": False, "status": "refused", "error": refusal, "attempts": 0, "tokens": {},
+                "seconds": round(time.monotonic() - started, 3)}
     crop = Path(payload["crop_path"])
     if not crop.is_file() or media._hash(crop) != payload["crop_sha256"]:
         raise ValueError("Crop SHA256 mismatch; refusing to send image")
@@ -820,6 +859,10 @@ def run(paper_id, object_id, provider=None, model=None, reasoning=None, max_atte
             _mark_reply_blocked(reply_path, exc)
             return {"status": "blocked_by_writer", "attempts": attempts, "tokens": usage_total,
                     "error": str(exc), "seconds": round(time.monotonic() - started, 3)}
+        except workflow.Refused as exc:  # a retry cannot pass: no more paid calls
+            _mark_reply_processed(reply_path)
+            return {"ok": False, "status": "refused", "error": str(exc), "attempts": attempts, "tokens": usage_total,
+                    "seconds": round(time.monotonic() - started, 3)}
         except Exception as exc:
             if isinstance(exc, (answer.AIError, ValueError, TypeError, KeyError, IndexError)):
                 problems = [{"code": "reply_parse", "detail": str(exc)}]
@@ -849,9 +892,13 @@ def _run_log(row):
         stream.write(analysis_transport.dumps(row) + "\n")
 
 
-def run_pending(con, vault, limit=None, provider=None, model=None, reasoning=None, max_attempts=3, timeout=None):
-    """Run pending verified objects in :func:`pending` order."""
-    rows = pending(con, vault)
+def run_pending(con, vault, limit=None, provider=None, model=None, reasoning=None, max_attempts=workflow.FIX_LIMIT, timeout=None,
+                paper_id=None):
+    """Run pending verified objects in :func:`pending` order; `paper_id` = only that paper's objects."""
+    if paper_id is not None and not con.execute("SELECT 1 FROM paper_vaults WHERE vault=? AND paper_id=?",
+                                                (vault, paper_id)).fetchone():
+        raise ValueError(f"Unknown paper in vault {vault}: {paper_id}")   # a typo must not read as "nothing to do"
+    rows = [row for row in pending(con, vault) if paper_id is None or row["paper_id"] == paper_id]
     if limit is not None:
         if not isinstance(limit, int) or limit < 0:
             raise ValueError("limit must be a non-negative integer")
@@ -908,6 +955,8 @@ def main(argv=None):
     submit_parser.add_argument("object_id")
     submit_parser.add_argument("reply_json", help="JSON file, or - for stdin")
     submit_parser.add_argument("--analyst", required=True)
+    submit_parser.add_argument("--redo", action="store_true",
+                               help="researcher only: replace a current reading or pass the fix limit")
     pending_parser = sub.add_parser("pending")
     pending_parser.add_argument("--vault", default=None)
     pending_parser.add_argument("--include-formulas", action="store_true",
@@ -919,7 +968,7 @@ def main(argv=None):
     run_parser.add_argument("--model")
     run_parser.add_argument("--reasoning")
     run_parser.add_argument("--timeout", type=float)
-    run_parser.add_argument("--max-attempts", type=int, default=3)
+    run_parser.add_argument("--max-attempts", type=int, default=workflow.FIX_LIMIT)
     run_pending_parser = sub.add_parser("run-pending")
     run_pending_parser.add_argument("--vault", required=True)
     run_pending_parser.add_argument("--limit", type=int)
@@ -927,14 +976,15 @@ def main(argv=None):
     run_pending_parser.add_argument("--model")
     run_pending_parser.add_argument("--reasoning")
     run_pending_parser.add_argument("--timeout", type=float)
-    run_pending_parser.add_argument("--max-attempts", type=int, default=3)
+    run_pending_parser.add_argument("--max-attempts", type=int, default=workflow.FIX_LIMIT)
+    run_pending_parser.add_argument("--paper", help="only this paper's figures and tables")
     args = parser.parse_args(argv)
     if args.command == "task":
         print(json.dumps(task(args.paper_id, args.object_id), ensure_ascii=False, indent=2))
     elif args.command == "show":
         print(show(args.paper_id, args.object_id))
     elif args.command == "submit":
-        print(json.dumps(submit(args.paper_id, args.object_id, _read_reply(args.reply_json), args.analyst),
+        print(json.dumps(submit(args.paper_id, args.object_id, _read_reply(args.reply_json), args.analyst, args.redo),
                          ensure_ascii=False, indent=2))
     elif args.command == "pending":
         con = db.connect()
@@ -950,7 +1000,7 @@ def main(argv=None):
         con = db.connect()
         try:
             print(json.dumps(run_pending(con, args.vault, args.limit, args.provider, args.model, args.reasoning,
-                                         args.max_attempts, args.timeout), ensure_ascii=False, indent=2))
+                                         args.max_attempts, args.timeout, args.paper), ensure_ascii=False, indent=2))
         finally:
             con.close()
     return 0

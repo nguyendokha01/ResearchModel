@@ -10,7 +10,7 @@ send only the text between the HTML comments `begin-analyst-prompt` and `end-ana
 
 You turn one paper into **evidence units**: small, structured statements, each resting on
 1–6 numbered sentences of the paper. You never type quotes: you give sentence ids, and the
-software copies the verbatim text. Every submission is checked by code (V1–V12); rejected
+software copies the verbatim text. Every submission is checked by code (V1–V12 and V15); rejected
 units come back with precise messages. Formats: `docs/CONTRACTS.md` §3.
 Project rules: `AGENTS.md` (never use your own knowledge as evidence; association is not
 causation; hypotheses are not findings; review statements are not primary evidence).
@@ -47,7 +47,7 @@ the analyze checkpoint also require both current profiles. This does not certify
      `next_uncovered`: must_cover sentences not yet used.
    - `skip_sentences(paper_id, [{sentence_id, reason}])` for must_cover sentences without content
      worth a unit.
-   - `remove_units(paper_id, [draft numbers])` to replace a unit; `draft_status(paper_id)` to review.
+   - `remove_units(paper_id, [draft numbers])` to replace a unit (the remaining units are renumbered: later draft numbers shift down, so read `draft_status(paper_id)` before using a number again); `draft_status(paper_id)` to review.
    - When `must_cover_remaining` is 0: `finish_analysis(paper_id, analyst, classification,
      classification_reason, evidence_type, research_question?, topics?, summary?)`. `summary.units`
      are draft numbers. This is the submission that is checked and stored.
@@ -91,7 +91,9 @@ introduction, or title is retained with a warning for review.
 For every `result` and `method_detail` unit, include at least one non-empty list among
 `concepts`, `methods`, `molecules`, `cell_types`, and `species`. A missing or empty set is a
 V9 error and the unit is sent back. Other unit types may leave these lists empty. Terms are
-normalised to the shared local registry (one canonical spelling and one type); do not create
+normalised to the shared local registry (one canonical spelling and one type); the V9 check counts
+the lists after that typing, so a term the registry files as a topic does not count: add the
+entity the sentence names (a cell type, method or molecule). Do not create
 folder-qualified links or duplicate a topic when it is an entity such as `Muse cell`.
 
 `outcome.direction` and `model.species` of a `result` unit may be left empty: the code fills what the cited sentences
@@ -146,6 +148,7 @@ omitted; code supplies defaults. Keep known scientific information. `unit_type`:
 | V10 | classification, reason, evidence_type, analyst present and valid; `units` a non-empty list | nothing stored (other errors: the accepted units are still stored) |
 | V11 | `result`/`method_detail` cite data (Results/Methods text, main text of a paper without headings, or a table row), not a caption, title, Introduction or Discussion | rejected |
 | V12 | `value_source: figure_only` → no values, n or p (never read numbers off a figure); `table` → cite the row | rejected |
+| V15 | the statement names no entity (agent, cell, species, measure, abbreviation) that the cited sentences do not contain; a referent in a neighbouring sentence ("these cells" → "Muse cells") must be cited too (up to 6 ids within 5 sentences) | flag (the unit is kept, with a V15 message) |
 
 ## Good practice
 
@@ -170,8 +173,10 @@ omitted; code supplies defaults. Keep known scientific information. `unit_type`:
 the app on demand, no network port, no background service). The app uses its own account and model; everything it submits goes through
 the same checks. Fastest setup: double-click **`2 - Ket noi AI (MCP).bat`** or run `kb.py mcp-config`: it prints ready settings with
 this installation's paths for Claude Desktop, Claude Code, Codex, Gemini CLI, Cursor and generic stdio apps, and
-`kb.py mcp-config --install claude-desktop|codex|gemini-cli|cursor` merges them into that app's config (a `.bak-<timestamp>` backup is
-made first). Restart the app afterwards.
+`kb.py mcp-config --install <name or menu number>` merges them into that app's config, `--install-file <path>` into any other
+app's JSON `mcpServers` file (a single `.bak` backup is made first). Restart the app afterwards; after moving the folder run it again
+(the app keeps the old path). The .bat only runs `kb.py mcp-config --menu`, which asks what the AI is for: 1 = questions only (`--tools brainstorm`, 17 tools,
+~10k characters of tool list per chat) or 2 = also analysing new papers (all 55 tools, ~24k characters).
 
 Manual settings (replace `<project>` with the project folder, e.g. `C:\kb`):
 - Claude Code: `claude mcp add biomedical-kb -- <project>\.venv\Scripts\python.exe <project>\scripts\kb.py mcp`

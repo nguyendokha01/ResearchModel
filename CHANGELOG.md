@@ -1,0 +1,39 @@
+# Nhật ký thay đổi
+
+Số phiên bản: lớn.nhỏ.sửa. Bản mới nhất ở trên.
+
+## 3.0.0 (2026-12-14)
+
+Bài báo mới vào vault
+- Một bài báo mới đi từ PDF tới vault chỉ bằng các lệnh chung, không cần thao tác tay riêng cho từng bài.
+- Mọi bước AI của bài mới chạy được qua lệnh `claude -p` (nhà cung cấp kiểu lệnh). Có chặn khi gõ sai mã bài, ghi đúng tên model đã chạy, báo khi lệnh AI không đọc được hình.
+- Lệnh mới `kb.py remove-paper`: đưa một bài ra khỏi thư viện, làm lại được (cất vào `knowledge_store/removed/`). Từ chối khi trang Library đang chạy việc.
+
+Trả lời câu hỏi
+- Bố cục trả lời mới: ý ngắn theo nhóm, rồi phân tích từng ý, rồi gợi ý của AI (brainstorm), cuối cùng là điều không tìm thấy. Code kiểm tra từng dòng.
+- Câu trả lời ngắn là mặc định; dạng dài chỉ khi bạn hỏi. `ask_prepare` không gửi lại cả bộ luật mỗi lần.
+- Bộ kiểm tra câu trả lời ít báo sai hơn (thuật ngữ tiếng Việt, "Bảng/Hình N", câu nói "không có ý nghĩa thống kê").
+
+Trích xuất PDF
+- Chuẩn trích xuất chung: 0 chữ, hình, công thức bị mất, ngoài các ngoại lệ đã chấp nhận. Trình trích xuất ghi lại những dòng nó bỏ ra.
+- Điều khoản mới chống mất chữ (CH-12, CH-13, CHR-09, FG-06) và cổng chất lượng trong `kb.py conform`.
+- Khung hình dừng ở chú thích của hình khác; khung bảng giữ chú thích chân bảng.
+- `kb.py reextract --undo <mã bài>`: trả một bài về bản trích xuất trước đó. Khi Windows khóa thư mục, reextract thử lại.
+
+Kết quả AI nộp vào
+- Mọi lần nộp của AI (bằng chứng, đọc hình, hồ sơ, việc AI, thẻ nút) có điểm dừng: được chấp nhận là xong, tối đa một vòng sửa.
+- Nộp lại giữ nguồn gốc phần AI làm giàu, gắn lại cờ V13 cho đơn vị không đổi, giữ đúng cách viết thuật ngữ của bài.
+
+MCP và tốc độ
+- `workflow_status` không còn trả về 5,9 MB; `list_ai_tasks` trả lời trong vài giây; trả lời MCP gọn hơn.
+- `2 - Ket noi AI (MCP).bat` mở được từ mọi thư mục (đã sửa lỗi dấu ")"); có bộ 17 công cụ cho chat nhẹ hơn.
+- `mcp-config --install` tìm đúng file cấu hình của Claude Desktop (cả bản Store) và mục cũ của Codex.
+
+Công cụ đi kèm
+- Defuddle và `web_read` đã ghim phiên bản, mẫu Web Clipper, và 4 kỹ năng cho AI: brainstorm, obsidian-markdown, obsidian-bases, json-canvas.
+
+## 2.0.0 (2026-11-04)
+- Thêm run-all, init/ai-check, ai-bench, xuất docx, canvas, hồ sơ theo lĩnh vực, một nhật ký dùng AI chung.
+
+## 1.0.0 (2026-11-02)
+- Bản phát hành đầu tiên.

@@ -8,6 +8,15 @@ import re
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
+
+
+def not_project(rel):
+    """True for a path (relative to the project root) that is no project file: caches, third-party npm, and the other
+    checkouts under .claude/worktrees (only there: a folder named worktrees elsewhere is still scanned)."""
+    parts = Path(rel).parts
+    return bool({"__pycache__", "node_modules"} & set(parts)) or parts[:2] == (".claude", "worktrees")
+
+
 CONFIG_DIR = ROOT / "config"
 STORE = ROOT / "knowledge_store"
 DB_PATH = STORE / "library.db"

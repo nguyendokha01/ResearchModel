@@ -480,7 +480,7 @@ class PerItemChecksTests(unittest.TestCase):
             "Greek vs Latin name": ("TGF-beta1 thấp hơn ở phôi vitrified [#1].", [vit], {}),
             "Vietnamese for the condition": ("Phôi thủy tinh hóa có p53 thấp hơn [#1].", [vit], {}),
             "present in only one of two cited items": ("Sip150 làm giảm H4K12ac và p53 [#1][#2].", [sip, vit], {}),
-            "no identifier at all": ("Tỷ lệ sống của phôi cao hơn ở nhóm A [#1].", [sip], {}),
+            "no identifier at all": ("Tỷ lệ sống của phôi được đo ở nhóm A [#1].", [sip], {}),   # no direction word: A6 (single sentence item, W13) stays out
             "PDF superscript m^6A": ("Mức m6A thấp hơn [#1].", [self.item("The m^6A level was lower.")], {}),
             "mark with a suffix the item shortens": ("H4K16ac tăng [#1].", [self.item("H4K12 and H4K16 levels increased.")], {}),
             "condition only in the paper title": ("Phôi vitrification có H4K12ac thấp hơn [#1].", [sip], {"p1": {"title": "Vitrification of embryos"}}),

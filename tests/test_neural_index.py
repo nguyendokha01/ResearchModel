@@ -418,6 +418,13 @@ class NeuralIndexTests(unittest.TestCase):
         self.assertTrue(neural.walk(self.con, 'one', 'Concepts\\Start.md')['found'])
         (config.vault_dir('one') / 'Papers' / 'Alpha.md').write_text('---\nkb_kind: paper\n---\nPaper', encoding='utf-8')
         self.assertEqual(neural._explicit('one', ['Alpha'], lambda idx, paths: paths), ['Concepts/Alpha.md'])  # one node + one non-node match: the node
+        maps = config.vault_dir('one') / '_Maps'  # STATUS U4/U5a doubt: a topic map's refusal never calls it an evidence note
+        maps.mkdir(exist_ok=True)
+        (maps / 'Overview.md').write_text('---\nkb_kind: topic_map\n---\nMap [[Start]]', encoding='utf-8')
+        with self.assertRaises(ValueError) as caught:
+            neural.walk(self.con, 'one', 'Overview')
+        self.assertIn('not a node note', str(caught.exception))
+        self.assertNotIn('evidence', str(caught.exception))
 
     def test_small_vault_where_every_node_is_a_hub_still_walks(self):
         # U3 doubt: in a 1-2 paper vault every node can be a hub; walk and path mark hubs, never skip them

@@ -15,6 +15,7 @@ import os
 import re
 import shutil
 import tempfile
+import time
 import uuid
 from pathlib import Path
 
@@ -213,8 +214,20 @@ def _build_objects(folder, paper_id, meta, old_sentences, ex, pdf_path, cfg, dry
         # removes the previous crop or its active record. Publication is not all-files atomic.
         if not dry_run and any(stage.iterdir()):
             destination.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(stage, destination)
+            _publish_crops(stage, destination)
     return figures, tables, sorted(retained)
+
+
+def _publish_crops(stage, destination, tries=5):
+    """Rename the staged crop folder into place. On Windows a folder of freshly written files can be locked for a
+    moment (virus scan, indexer) and the rename fails with PermissionError (SX.4: one paper's rename failed once, a retry passed)."""
+    for attempt in range(tries):
+        try:
+            return os.replace(stage, destination)
+        except PermissionError:
+            if attempt == tries - 1:
+                raise
+            time.sleep(0.5 * (attempt + 1))  # ponytail: fixed backoff (~5 s in all); widen if a lock outlasts it
 
 
 SENTENCE_KEYS = ["sentence_id", "seq", "passage_id", "source", "page", "section", "subsection", "kind",
@@ -533,6 +546,58 @@ def reextract(con, cfg, paper_id):
                            f"copies of the previous ones are in {history} (top level: {folder}; carry_over/ holds the "
                            f"rewritten readings, node cards and drafts under their store path joined by '__'). "
                            f"Copy them back, then run `kb.py rebuild-db`.") from err
+
+
+HEX_ID = re.compile(r"[0-9a-f]{32}")
+
+
+def _history_dirs(folder):
+    """The paper's re-extraction archives not yet undone, oldest first: by the extraction they hold (archived
+    metadata.json `tier1.built_at`), folder time only to break a tie. A folder time is no creation time: one bulk
+    rewrite (store-lf, a copy) gives every archive of a paper nearly the same one, in name order."""
+    def made(d):
+        meta = db.read_json(d / "metadata.json") or {}
+        return str((meta.get("tier1") or {}).get("built_at") or ""), d.stat().st_mtime
+    base = folder / "tier1_history"
+    return sorted((d for d in base.iterdir() if d.is_dir() and HEX_ID.fullmatch(d.name)), key=made) if base.is_dir() else []
+
+
+def undo_reextract(con, paper_id):
+    """Put back the files of the paper's newest re-extraction archive (tier1_history/<uuid>/): its top-level
+    copies and the carry_over/ copies (readings, node cards, drafts). Refused while a newer archive of another
+    paper holds a carry_over copy of the same file (undo that paper first). Reversible: the files replaced are
+    kept in <uuid>/replaced/ (same naming) and the folder becomes <uuid>.undone. Reloads the database rows of
+    the paper; derived data (media, structure, vectors, notes) follow `kb.py steps`. Caller commits."""
+    folder = db.paper_dir(paper_id)
+    archives = _history_dirs(folder)
+    if not archives:
+        raise FileNotFoundError(f"{paper_id}: no tier1_history archive to undo")
+    hist = archives[-1]
+    carried = {p.name: config.STORE.joinpath(*p.name.split("__")) for p in sorted((hist / "carry_over").glob("*")) if p.is_file()}
+    # ponytail: "later" across papers is folder time (no content time compares two papers); a bulk rewrite of the
+    # archives can mis-order old ones. Record the archive time at creation if an undo of a pre-SX.4 archive is needed.
+    for other in config.STORE.joinpath("papers").glob("*/tier1_history/*/carry_over"):
+        newer = other.parent
+        if (newer.parent.parent != folder and HEX_ID.fullmatch(newer.name)
+                and newer.stat().st_mtime > hist.stat().st_mtime and carried.keys() & {p.name for p in other.iterdir()}):
+            raise RuntimeError(f"{paper_id}: {newer.parent.parent.name} was re-extracted later and changed the same files; undo it first")
+    plan = {**{name: (hist / "carry_over" / name, target) for name, target in carried.items()},
+            **{p.name: (p, folder / p.name) for p in hist.iterdir() if p.is_file()}}  # top level = the oldest copy, wins
+    replaced = hist / "replaced"
+    replaced.mkdir(exist_ok=True)
+    for name, (_, target) in plan.items():
+        kept = replaced / "__".join(target.relative_to(config.STORE).parts)
+        if target.is_file() and not kept.exists():  # a retry after a failed undo keeps the first (newer) copy
+            shutil.copy2(target, kept)
+    for _, (source, target) in plan.items():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+    before_concepts = [r[0] for r in con.execute("SELECT DISTINCT concept_id FROM concept_links WHERE paper_id = ?", (paper_id,))]
+    before_terms = [r[0] for r in con.execute("SELECT term FROM paper_terms WHERE paper_id = ?", (paper_id,))]
+    db.load_paper(con, paper_id)
+    LAST_RELINK[paper_id] = concepts.relink_paper(con, paper_id, before_terms, before_concepts)
+    _publish_crops(hist, hist.with_name(hist.name + ".undone"))  # same Windows lock retry: replaced/ was just written
+    return {"paper_id": paper_id, "archive": str(hist.relative_to(config.STORE)) + ".undone", "restored": len(plan)}
 
 
 def _simulate(con, cfg, paper_id, refs_out=None):

@@ -49,6 +49,14 @@ class Stale(unittest.TestCase):
         self.assertEqual(found("FG-02", paper), [])
         self.assertEqual(found("FG-05", cases.Store(root=paper.folder.parent.parent, paper_ids=[cp.PID])), [])
 
+    def test_a_store_that_moved_still_finds_the_crop_a_reading_was_made_from(self):
+        def moved(d):  # absolute path written before the store moved (demo3/ -> demo3/research/): same crops/ file
+            parts = Path(d["provenance"]["crop_path"]).parts
+            d["provenance"]["crop_path"] = "\\".join(("D:", "old", "knowledge_store", "papers", cp.PID, *parts[parts.index("crops"):]))
+        store = cases.figure_store(Path(self.enterContext(tempfile.TemporaryDirectory())), cases.reading_edit(moved))
+        current = lambda paper_id, object_id: {"status": "current"}  # the crop is unchanged: load is right
+        self.assertEqual([v for v in found("FG-04", store, current) if not v.startswith("probe")], [])
+
     def test_a_stale_reading_that_load_labels_stale_is_fine(self):
         bad = cases.CASES["FG-04"][1](Path(self.enterContext(tempfile.TemporaryDirectory())))
         self.assertEqual([v for v in found("FG-04", bad[0], lambda paper_id, object_id: {"status": "stale"}) if not v.startswith("probe")], [])
@@ -122,12 +130,23 @@ class Probes(unittest.TestCase):
         self.assertTrue(any("without a note was accepted" in v for v in got), got)
 
     def test_fg05_a_reading_that_rewrites_the_caption(self):
-        def submit(paper_id, object_id, reply, analyst):
+        def submit(paper_id, object_id, reply, analyst, redo=False):
             path = config.PAPERS_DIR / paper_id / "sentences.jsonl"
             path.write_text(path.read_text(encoding="utf-8").replace("counted", "weighed"), encoding="utf-8", newline="")
-            return figure_reading.submit(paper_id, object_id, reply, analyst)
+            return figure_reading.submit(paper_id, object_id, reply, analyst, redo)
         got = found("FG-05", cases.figure_store(Path(self.enterContext(tempfile.TemporaryDirectory()))), submit)
         self.assertTrue(any("changed sentences.jsonl" in v for v in got), got)
+
+    def test_fg05_a_number_printed_in_a_significance_mark_is_a_panel_value(self):
+        def marked(marks, text):
+            def fn(d):
+                d["panels"][0]["significance_marks"] = marks
+                d["summary"]["text"] = text
+            return [v for v in found("FG-05", *cases.figure_case(cases.reading_edit(fn))(Path(self.enterContext(tempfile.TemporaryDirectory()))))
+                    if "summary number" in v]
+        self.assertEqual(marked(["P=0.031 A versus B"], "Group B is higher (P=0.031)."), [])
+        self.assertEqual(marked([{"mark": "*", "between": ["A", "B"], "legend_meaning": "P<0.02 vs. A"}], "B differs from A (P<0.02)."), [])
+        self.assertEqual(len(marked(["P=0.031 A versus B"], "Group B is higher (P=0.044).")), 1)
 
     def test_nc03_currency_that_never_changes(self):
         got = found("NC-03", cases.card_store(Path(self.enterContext(tempfile.TemporaryDirectory()))),

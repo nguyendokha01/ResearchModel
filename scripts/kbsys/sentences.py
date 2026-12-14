@@ -471,6 +471,7 @@ _LAYOUT_TEXT = re.compile(
     r"(?ix)(?:\b(?:licen[cs]e|open\s+access|creative\s+commons|affiliation|department|"
     r"university|institute|correspondence|e[- ]?mail)\b|\u00a9|\bdoi\.org/|@)"
 )
+_FOOTER_LINK = re.compile(r"(?i)\bdoi\.org/|\bhttps?://|\bplease\s+cite\b")
 _SOURCE_GLYPH_SUSPECT = re.compile(r"(?<!\w)\d+\?\d+(?!\w)")
 _VERB_WORDS = {
     "am", "are", "be", "been", "being", "can", "could", "did", "do", "does", "doing",
@@ -481,7 +482,7 @@ _VERB_WORDS = {
 
 
 # ponytail: a block of at least this share of the sentence sets its size (a body tail glued to a 7 pt legend stays body);
-# a sentence of many tiny blocks (table cells) has none and is measured by its mean. Chosen on runtime/g4-2/ch08/redo/rescore.md:
+# a sentence of many tiny blocks (table cells) has none and is measured by its mean. Chosen on runtime/retired/goals/g4-2/ch08/redo/rescore.md:
 # 0.10-0.20 keep 5 mixed body rows, 0.30 loses two; the mean fallback is what separates paper A S0189 (table cells).
 LAYOUT_SHARE = 0.20
 # ponytail: 0.92 = the largest lay_size / lay_ref that still catches the page furniture of 23 papers (paper C affiliations
@@ -490,7 +491,7 @@ LAYOUT_SHARE = 0.20
 LAYOUT_SIZE_RATIO = 0.92
 # ponytail: a journal/citation line at the foot of page 1 can print at or above body size (paper G 1.06, paper H 1.18);
 # position alone would also cut the last body lines of page 1 (top 0.86-0.87 in three papers: ratio 1.00), so both
-# must hold (DECISIONS 2026-10-20, runtime/g4-2/ch08/foot/p1_rows.tsv). Calibrated on 23 papers.
+# must hold (DECISIONS 2026-10-20, runtime/retired/goals/g4-2/ch08/foot/p1_rows.tsv). Calibrated on 23 papers.
 LAYOUT_FOOTER_TOP = 0.85
 LAYOUT_FOOTER_RATIO = 1.03
 
@@ -510,8 +511,9 @@ def _layout_interruption(sentence):
         return True
     if sentence.get("lay_size") is not None and sentence.get("lay_ref"):
         ratio, top = sentence["lay_size"] / sentence["lay_ref"], (sentence.get("lay_y") or (0,))[0]
-        return ratio < LAYOUT_SIZE_RATIO or (sentence.get("page") == 1 and top > LAYOUT_FOOTER_TOP
-                                             and ratio > LAYOUT_FOOTER_RATIO)
+        # page-1 footer: a larger font, or a link line ("Please cite this article as: ... https://doi.org/...")
+        return ratio < LAYOUT_SIZE_RATIO or (sentence.get("page") == 1 and top > LAYOUT_FOOTER_TOP and (
+            ratio > LAYOUT_FOOTER_RATIO or _FOOTER_LINK.search(str(sentence.get("text") or "")) is not None))
     if table_text_suspect(sentence) and not _lower_sentence(sentence):
         return True
     text = str(sentence.get("text") or "")

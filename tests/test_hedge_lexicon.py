@@ -189,7 +189,9 @@ class ClaimHedgingTests(unittest.TestCase):
     def test_hedging_follows_the_claim_sentence_not_every_cited_sentence(self):
         unit = {"statement": "Survival increased to 82%.", "sentence_ids": ["S0001", "S0002"], "hedging": "none"}
         got, errors, _, normalized = self.check(**unit)
-        self.assertEqual((got["hedging"], len(normalized)), ("hedged", 1))   # no claim sentence named: the whole unit is read
+        self.assertEqual((got["hedging"], len(normalized)), ("none", 0))   # none named: the sentence sharing most words with the statement carries the claim, not the whole unit
+        got, _, _, normalized = self.check(**{**unit, "statement": "Survival increased to 82%, which may reflect the medium used."})
+        self.assertEqual((got["hedging"], len(normalized)), ("hedged", 1))   # the statement repeats the hedge of S0002
         got, errors, _, normalized = self.check(**unit, hedged_sentence_ids=["S0001"])
         self.assertEqual((errors, got["hedging"], normalized, got["hedged_sentence_ids"]), ([], "none", [], ["P:S0001"]))
         got, _, _, _ = self.check(**unit, hedged_sentence_ids=["S0002"])

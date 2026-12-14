@@ -44,9 +44,23 @@ class LineEndingTests(unittest.TestCase):
         bad = []
         for folder in ("scripts", "tools", ".claude"):
             for path in sorted((ROOT / folder).rglob("*.py")):
-                if path.name not in FIXTURE_FILES:
+                if path.name not in FIXTURE_FILES and not config.not_project(path.relative_to(ROOT)):
                     bad += [f"{path.relative_to(ROOT).as_posix()}:{n}" for n in _text_writes_without_newline(path)]
         self.assertEqual(bad, [], "text writers must set newline to LF (CHR-03)")
+
+
+    def test_repo_check_skips_third_party_node_modules(self):
+        from types import SimpleNamespace
+        from kbsys import conform_intake
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "store").mkdir()
+            vendor = root / "tools" / "defuddle" / "node_modules" / "pkg"
+            vendor.mkdir(parents=True)
+            (vendor / "a.json").write_bytes(b"{}\r\n")
+            (root / "tools" / "own.py").write_bytes(b"x = 1\r\n")
+            store = SimpleNamespace(root=root / "store", paper_ids=[], vaults=[])
+            self.assertEqual(list(conform_intake.only_lf(store, root)), ["tools/own.py has a carriage return"])
 
 
 class SavedNoteTests(unittest.TestCase):

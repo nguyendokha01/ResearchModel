@@ -11,6 +11,7 @@ import json
 import re
 import sys
 import traceback
+from pathlib import Path
 
 from . import agent_tasks, answer, config, db, discussions, evidence, find, gaps, image_tools, overlap, relations, search, neural, node_cards, structure, workflow
 
@@ -40,17 +41,27 @@ INSTRUCTIONS = ("Biomedical knowledge base of the researcher's own papers. Evide
                 "items you need in full with open_session(numbers) / ask_prepare(numbers) and cite in Part 2 only items read in full (check warns A12). "
                 "Conflicting results are valuable: show them side by side (list_conflicts). "
                 "To check pasted wording against stored sentences call find_overlaps (lexical overlap only). "
-                "For ask_prepare/ask_check the default view is evidence4: return JSON with answer: [{text, evidence}], "
-                "reasoning: [{text, basis}] and missing. The final client answer has exactly four Vietnamese headings: "
-                "'## Bằng chứng từ tài liệu', '## Trả lời dựa trên bằng chứng', '## [REASONING] Phần suy luận của AI' "
-                "and '## Không tìm thấy / không chắc chắn'. Part 1 is code-printed verbatim source text with "
+                "For ask_prepare/ask_check the default view is evidence4 and the default reply is the BS layout (AN-21): JSON with "
+                "short_answer (bullets {group, text, evidence, key} | {group, text, basis} | {group, text, not_found: true}, "
+                "grouped by the question's parts), confidence (one label of the protocol) and confidence_why (one line), "
+                "analysis ({bullet, role: method|evaluation|comparison, text, evidence | basis}, bullet = its short_answer row "
+                "number), brainstorm ({role: link|opinion|watch|design|limit, text, basis}, never evidence) and missing; no "
+                "other keys. The older AN-21 forms (answer: [{text, evidence, para}], reasoning: [{text, basis, para}], chain, "
+                "seq, for / against) only when the researcher asks for them. The check refuses a label or role outside the "
+                "lists, a brainstorm row with evidence, a bad bullet and a for/against item not read, warns A13 on a frequency "
+                "word, and for these shapes returns markdown = the chat text (no quotes) and html_path, where every [#n] links "
+                "to its quote. Present the answer as config/answer_protocol.md "
+                "says (get_answer_rules returns it): clause AN-21 orders it (short bullets, analysis, AI brainstorm, not found; "
+                "the older forms only on request; quotes only on the answer page) and AN-19 governs a disputed answer. Inside, the "
+                "checked parts stay: Part 1 ('## Bằng chứng từ tài liệu') is code-printed verbatim source text with "
                 "[FirstAuthor, year, trang X] (chunk_id); never type or paraphrase quotes. Part 2 only translates or "
                 "restates cited evidence and preserves numbers, hedges and causal strength. Part 3 is explicitly AI "
                 "reasoning, may cite only supplied item indexes or server-ticket note references, and is never "
                 "evidence; a Part 3 sentence of general knowledge has basis [\"" + answer.AI_KNOWLEDGE + "\"] alone and "
-                "is shown as '" + answer.AI_KNOWLEDGE_LABEL + "', never in Part 2. Part 4 reports missing coverage and uncertainty plus the scope note that absence from the "
+                "is shown as '" + answer.AI_KNOWLEDGE_LABEL + "', never in Part 2. Part 4 ('## Không tìm thấy / không chắc chắn') "
+                "reports missing coverage and uncertainty plus the scope note that absence from the "
                 "current vault does not mean absence from the literature. Submit the JSON to ask_check; show "
-                "struck/failed sentences as returned by the checker.")
+                "struck/failed sentences as returned by the checker; the chat repeats only checked sentences as returned, never the quotes.")
 
 
 def _schema(properties, required=()):
@@ -135,7 +146,7 @@ TOOLS = [
     {"name": "submit_figure_reading", "description": "Validate and store an AI figure/table reading; code copies source quotes and checks numbers.",
      "inputSchema": _schema({"paper_id": {"type": "string"}, "object_id": {"type": "string"}, "reply": {"type": "object"},
                              "analyst": {"type": "string"}}, ["paper_id", "object_id", "reply"])},
-    {"name": "workflow_status", "description": "Durable checkpoints; waiting/failed/running must not be called completed.", "inputSchema": _schema({})},
+    {"name": "workflow_status", "description": "Durable checkpoints, one short row each (stage, scope, status, started, ended, error, missing_outputs, file); waiting/failed/running must not be called completed.", "inputSchema": _schema({})},
     {"name": "quality_check", "description": "Offline font/encoding/OCR preflight; inspect before paying for analysis.",
      "inputSchema": _schema({"paper_id": {"type": "string"}}, ["paper_id"])},
     {"name": "get_analysis_guide",
@@ -212,8 +223,9 @@ TOOLS = [
      "description": "Stored evidence units of a paper (statement, verbatim quote, sentence ids, pages, status).",
      "inputSchema": _schema({"paper_id": {"type": "string"}}, ["paper_id"])},
     {"name": "list_ai_tasks",
-     "description": "AI work waiting in a vault: synthesis (Concept Notes), enrichment (intervention/model "
-                    "fields of results), crosscheck (independent V13 review). You act as the AI provider.",
+     "description": "AI work waiting in a vault: enrichment (intervention/model fields of results) and crosscheck "
+                    "(independent V13 review); synthesis (Concept Notes, vault-wide, minutes) only with "
+                    "kind='synthesis'. You act as the AI provider.",
      "inputSchema": _schema({"vault": {"type": "string"}, "kind": {"type": "string",
                              "enum": ["synthesis", "enrichment", "crosscheck"]}}, ["vault"])},
     {"name": "get_ai_task",
@@ -401,6 +413,9 @@ def _with_html(con, out, checked, snapshot):
         path = answer.write_html(checked, items, question, vault, cards)
     except Exception as exc:   # the check result is the evidence; the page is only a view of it
         return {**out, "html_error": str(exc)}
+    if checked.get("layout") in ("AN-21", "BS"):   # chat-ready: the quotes are on the page (and in the stored check), not sent again
+        trim = lambda d: {k: v for k, v in d.items() if k not in ("evidence", "sentences")}
+        out = {**trim(out), **({"answer": trim(out["answer"])} if isinstance(out.get("answer"), dict) else {})}
     return {**out, "html_path": str(path), "html_url": path.as_uri()}
 
 
@@ -441,16 +456,22 @@ def call_tool(con, cfg, name, args):
         from . import analysis_runner
         return analysis_runner.run_structured(con, args['paper_id'], args.get('kind', 'both'), args.get('allow_ai', False),
                                               args.get('max_chunks', 1), args.get('provider'), args.get('model'), args.get('reasoning'))
-    if name == 'get_section_profile':
-        return {'inventory': structure.build(args['paper_id'], persist=False), 'task': structure.prepare(args['paper_id'])}
+    if name == 'get_section_profile':  # the task holds the sentences; the whole-paper inventory (~170k chars) is not needed
+        return {'inventory': {'introduction_wh': structure.build(args['paper_id'], persist=False)['introduction_wh']},
+                'task': structure.prepare(args['paper_id'])}
     if name == 'submit_section_profile':
         return structure.submit_profile(con, args['paper_id'], args['reply'], CLIENT.get('name') or 'mcp-client')
     if name == 'compare_protocols':
         return structure.compare_methods(con, args['vault'], args.get('term', ''))
-    if name == 'get_protocol_profile':
-        return structure.prepare_protocol(args['paper_id'])
-    if name == 'submit_protocol_profile':
-        return structure.submit_protocol(con, args['paper_id'], args['reply'], CLIENT.get('name') or 'mcp-client')
+    if name == 'get_protocol_profile':  # id, page, sub-heading and text of each Methods sentence; not offsets, layout or passage ids (54k -> ~half)
+        task = structure.prepare_protocol(args['paper_id'])
+        keep = ('sentence_id', 'page', 'subsection', 'text')
+        extra = {'kind': 'text', 'source': 'main'}  # kept only when unusual (a caption, a supplement)
+        return {**task, 'sentences': [{**{k: s.get(k) for k in keep}, **{k: s[k] for k, v in extra.items() if s.get(k) not in (None, v)},
+                                       **({'continues': s['continues']} if s.get('continues') else {})} for s in task['sentences']]}
+    if name == 'submit_protocol_profile':  # counts, not the stored protocols with their copied quotes (100k+ chars)
+        out = structure.submit_protocol(con, args['paper_id'], args['reply'], CLIENT.get('name') or 'mcp-client')
+        return {**out, 'protocols': len(out['protocols']), 'skipped': len(out['skipped'])}
     if name == 'get_node_card_task':
         return node_cards.task(con, args['vault'], args['name'], args.get('include_sentence_ids'))
     if name == 'submit_node_card':
@@ -488,7 +509,8 @@ def call_tool(con, cfg, name, args):
             state = evidence.status(r["paper_id"])
             profiles = structure.completion(r['paper_id'])
             needs_profiles = (cfg.get('analysis') or {}).get('require_structured_profiles') and not profiles['complete']
-            if (state.get('status') or r['analysis_status']) != 'done' or needs_profiles:
+            # a review paper is final like a done one (evidence.submit refuses it: fix_limit); only its profiles can wait
+            if (state.get('status') or r['analysis_status']) not in ('done', 'review') or needs_profiles:
                 rows.append({**dict(r), "attempt": state.get("attempt", 0), "state": state.get("status"), "structured_profiles": profiles})
         return rows
     if name == "read_paper":
@@ -522,7 +544,7 @@ def call_tool(con, cfg, name, args):
             submission = json.loads(submission)
         result = evidence.submit(con, args["paper_id"], submission)
         con.commit()
-        return result
+        return _with_profiles(args["paper_id"], result)
     if name in ("add_units", "skip_sentences", "remove_units", "finish_analysis"):
         for key in ("units", "skipped", "draft_numbers", "summary", "research_question", "topics"):
             if isinstance(args.get(key), str):  # some clients send objects as JSON strings
@@ -538,9 +560,7 @@ def call_tool(con, cfg, name, args):
     if name == "finish_analysis":
         result = evidence.finish(con, args["paper_id"], {k: v for k, v in args.items() if k != "paper_id"})
         con.commit()
-        profiles = structure.completion(args['paper_id'])
-        return {**result, 'structured_profiles': profiles,
-                'demo3_complete': result.get('status') == 'done' and profiles['complete']}
+        return _with_profiles(args["paper_id"], result)
     if name == "analysis_status":
         return evidence.status(args["paper_id"])
     if name == "get_evidence":
@@ -592,6 +612,26 @@ def call_tool(con, cfg, name, args):
     raise KeyError(f"unknown tool {name}")
 
 
+def _code_stamp():
+    here = Path(__file__).resolve().parent  # scripts/kbsys: the loaded code, whatever config.ROOT is
+    files = [*here.glob("*.py"), here.parent / "kb.py"]
+    return {str(f): f.stat().st_mtime_ns for f in files if f.exists()}
+
+
+START_CODE = _code_stamp()  # the code this process loaded; a long session keeps it while the files change
+
+
+def _stale_code_item():
+    """A separate text item (the JSON text stays parseable) when the files on disk changed since this server started."""
+    now = _code_stamp()
+    changed = [f for f in now if START_CODE.get(f) != now[f]]
+    if not changed:
+        return []
+    newest = Path(max(changed, key=now.get)).name
+    return [{"type": "text", "text": f"WARNING: this MCP server runs older code than the files on disk ({len(changed)} "
+                                     f"changed, newest {newest}). Restart it before analysis writes."}]
+
+
 def _visible_tools():
     return [t for t in TOOLS if TOOLSET is None or t["name"] in TOOLSET]
 
@@ -635,17 +675,48 @@ def handle(con, cfg, message):
             if isinstance(image, bytes):
                 del value[key]  # PNG bytes never go into the JSON text (a crop_path stays: it is a path)
             text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
-            content = [{"type": "text", "text": text}] + _image_content(image)
+            _log_usage(tool["name"], args, text)
+            content = [{"type": "text", "text": text}] + _stale_code_item() + _image_content(image)
             return {"jsonrpc": "2.0", "id": msg_id, "result": {"content": content, "isError": False}}
         except Exception as err:  # reported to the agent as a tool error, the server keeps running
             con.rollback()
             config.log(f"MCP tool {params.get('name')} failed: {traceback.format_exc()}")
             return {"jsonrpc": "2.0", "id": msg_id, "result": {
-                "content": [{"type": "text", "text": f"{type(err).__name__}: {err}"}], "isError": True}}
+                "content": [{"type": "text", "text": f"{type(err).__name__}: {err}"}] + _stale_code_item(),
+                "isError": True}}
     return {"jsonrpc": "2.0", "id": msg_id, "error": {"code": -32601, "message": f"Method not found: {method}"}}
 
 
+def _with_profiles(paper_id, result):
+    """An evidence result plus the paper's profile state: "done" evidence with a profile still waiting says so."""
+    profiles = structure.completion(paper_id)
+    if result.get('status') == 'done' and not profiles['complete']:
+        todo = {'introduction_wh': 'get_section_profile -> submit_section_profile',
+                'protocols': 'get_protocol_profile -> submit_protocol_profile'}
+        result['next_step'] = ('Evidence stored. Not finished: this paper still needs '
+                               + '; '.join(todo[p] for p in profiles['pending']) + '.')
+    return {**result, 'structured_profiles': profiles,
+            'demo3_complete': result.get('status') == 'done' and profiles['complete']}
+
+
 IMAGE_KEYS = {"get_figure_task": "crop_path", "get_figure": "image", "get_pdf_page": "image"}  # tool -> key of its value holding the image
+
+
+def _log_usage(tool, args, text):
+    """mcp_agent route: one row per tool call on a paper in its analysis_usage.jsonl (the format of
+    analysis_transport.logged_call), so `kb.py analysis-usage` counts the calls; characters only, the client's
+    tokens are not visible to the server. A log write error never fails the tool."""
+    pid = args.get("paper_id") if isinstance(args, dict) else None
+    if tool in ("get_figure", "get_pdf_page") or not isinstance(pid, str) or not db.paper_dir(pid).is_dir():  # NW-12 viewers write nothing
+        return
+    row = {"time": config.now(), "provider": "mcp_agent", "model": CLIENT.get("name") or "mcp-client",
+           "stage": "mcp:" + tool, "input_chars": len(json.dumps(args, ensure_ascii=False)), "output_chars": len(text),
+           "usage": {}, "status": "returned"}
+    try:
+        with (db.paper_dir(pid) / "analysis_usage.jsonl").open("a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps(row, ensure_ascii=False, separators=(",", ":"), sort_keys=True) + "\n")
+    except OSError:
+        pass
 
 
 def _image_content(image, limit=None):

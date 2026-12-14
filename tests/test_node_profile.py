@@ -61,7 +61,7 @@ class NodeProfileTests(unittest.TestCase):
                              {"field":"equipment","value":"Cryotop","sentence_ids":["p:S3"]},
                              {"field":"temperature","value":"37 °C","sentence_ids":["p:S4"]}],
                   "steps":[{"sentence_ids":["p:S3"]},{"sentence_ids":["p:S4"]}]}],skipped=[])
-        if not structure.submit_protocol(None,"p",reply,"fixture")["ok"]: raise AssertionError("Invalid fixture")
+        if not structure.submit_protocol(None,"p",reply,"fixture",redo=True)["ok"]: raise AssertionError("Invalid fixture")
         if dose != "15 mg":
             folder=db.paper_dir("p")
             profile=db.read_json(folder/"protocol_profile.json")

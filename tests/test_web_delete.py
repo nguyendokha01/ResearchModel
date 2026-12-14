@@ -113,6 +113,126 @@ class WebDeleteTests(unittest.TestCase):
         finally:
             con.close()
 
+    def test_delete_also_moves_the_papers_stage_records_and_the_cards_citing_it(self):
+        """NP.1 rerun: a re-added paper must not find its old stage records or cards (they would come back current)."""
+        self.assertTrue(config.STORE.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))
+        from kbsys import manage
+        own = workflow.checkpoint_path('quality', self.pid)
+        other = workflow.checkpoint_path('quality', 'other2026_paper_abcd')
+        own.parent.mkdir(parents=True, exist_ok=True)
+        db.write_json(own, {'stage': 'quality', 'scope': self.pid, 'status': 'done'})
+        db.write_json(other, {'stage': 'quality', 'scope': 'other2026_paper_abcd', 'status': 'done'})
+        cards = config.STORE / 'node_cards' / 'one'
+        cards.mkdir(parents=True)
+        sid, other_sid = f'{self.pid}:S0001', 'other2026_paper_abcd:S0001'
+        quote = lambda s: {s: {'sentence_id': s, 'paper_id': s.split(':')[0], 'text': 'x'}}
+        citing, listing = cards / 'local_cites.json', cards / 'local_lists.json'
+        db.write_json(citing, {'status': 'accepted', 'paper_ids': [self.pid],
+                               'card': {'fields': {'a': {'text': 'x', 'sentence_ids': [sid]}}, 'quotes': quote(sid)}})
+        # lists the paper in its inventory but cites only another paper: still a valid card after the delete
+        db.write_json(listing, {'status': 'accepted', 'paper_ids': [self.pid, 'other2026_paper_abcd'],
+                                'card': {'fields': {'a': {'text': 'x', 'sentence_ids': [other_sid]}}, 'quotes': quote(other_sid)}})
+        vectors = config.STORE / 'embeddings' / 'papers' / f'{self.pid}.npz'  # vectors._paper_file (was never moved)
+        vectors.parent.mkdir(parents=True)
+        vectors.write_bytes(b'x')
+        result = manage.delete_paper(self.con, self.pid)
+        manifest = json.loads((config.ROOT / result['moved_to'] / 'manifest.json').read_text(encoding='utf-8'))
+        moved_from = {Path(m['from']).resolve() for m in manifest['moved']}
+        self.assertIn(own.resolve(), moved_from)
+        self.assertIn(citing.resolve(), moved_from)
+        self.assertIn(vectors.resolve(), moved_from)
+        self.assertFalse(own.exists() or citing.exists() or vectors.exists())
+        self.assertTrue(other.exists() and listing.exists())
+
+    def test_cli_remove_paper_refused_while_another_writer_holds_the_lock(self):
+        """CONTRACTS: `kb.py remove-paper` runs under the writer lock (it is not in kb.main's readonly set)."""
+        self.assertTrue(config.STORE.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))
+        import sys
+        from unittest.mock import patch
+        import kb
+        held, release = threading.Event(), threading.Event()
+
+        def other_writer():
+            with workflow.writer_lock():
+                held.set()
+                release.wait(10)
+        thread = threading.Thread(target=other_writer)
+        thread.start()
+        held.wait(5)
+        try:
+            with patch.object(sys, 'argv', ['kb.py', 'remove-paper', self.pid]), self.assertRaises(SystemExit) as stop:
+                kb.main()
+        finally:
+            release.set()
+            thread.join()
+        self.assertIn('Another writer', str(stop.exception.code))
+        self.assertTrue(self.folder.is_dir())
+        self.assertFalse((config.STORE / 'removed').exists())
+
+    def test_delete_moves_registry_note_attachments_and_whole_source_folder(self):
+        """NP.1 round 2: Registry/Papers/<id>.md, <V>/_Attachments/<id>/ and an empty sources/active/<id>/ were left."""
+        self.assertTrue(config.STORE.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))
+        from kbsys import manage
+        registry = config.VAULTS_DIR / 'Registry' / 'Papers' / f'{self.pid}.md'
+        attachments = config.vault_dir('one') / '_Attachments' / self.pid
+        source_dir = config.ROOT / 'sources' / 'active' / self.pid
+        for path in (registry, attachments / 'fig1.png', source_dir / 'paper.pdf', source_dir / 'supplement.docx'):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b'x')
+        meta = db.read_json(self.folder / 'metadata.json')
+        meta['source_files'] = [{'path': str(source_dir / 'paper.pdf'), 'status': 'active', 'role': 'main', 'sha256': 'a' * 64}]
+        db.write_json(self.folder / 'metadata.json', meta)
+        db.reload_paper(self.con, self.pid)
+        self.con.commit()
+        result = manage.delete_paper(self.con, self.pid)
+        staged = config.ROOT / result['moved_to']
+        manifest = json.loads((staged / 'manifest.json').read_text(encoding='utf-8'))
+        moved_from = {Path(m['from']).resolve() for m in manifest['moved']}
+        for gone in (registry, attachments, source_dir):
+            self.assertFalse(gone.exists(), gone)
+            self.assertIn(gone.resolve(), moved_from)
+        self.assertNotIn((source_dir / 'paper.pdf').resolve(), moved_from)  # moved inside its folder, once
+        self.assertEqual(len(list(staged.rglob('supplement.docx'))), 1)      # nothing lost, all reversible
+
+    def test_cli_remove_paper_refused_while_a_library_job_of_another_process_runs(self):
+        """The CLI is another process: it must see a running Library-page job (job_last.json, live pid)."""
+        self.assertTrue(config.STORE.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))
+        import os
+        import subprocess
+        import sys
+        from unittest.mock import patch
+        import kb
+        from kbsys import library
+        marker = config.STORE / 'workflow' / 'job_last.json'
+        workflow.atomic_json(marker, {'running': True, 'action': 'analyze', 'vault': 'one', 'pid': os.getpid()})
+        with patch.object(sys, 'argv', ['kb.py', 'remove-paper', self.pid]), self.assertRaises(SystemExit) as stop:
+            kb.main()
+        self.assertIn('analyze', str(stop.exception.code))
+        self.assertTrue(self.folder.is_dir())
+        self.assertFalse((config.STORE / 'removed').exists())
+        dead = subprocess.run([sys.executable, '-c', 'import os; print(os.getpid())'], capture_output=True, text=True)
+        workflow.atomic_json(marker, {'running': True, 'action': 'analyze', 'pid': int(dead.stdout)})  # app was closed
+        self.assertIsNone(library.running_job())
+        seen = []
+        saved = dict(library._JOB)
+        library._JOB.update(running=True, action='connect', vault='one')
+        try:  # the Library worker writes the marker before any work, and clears it at the end
+            with patch('kbsys.pipeline.run', lambda *a, **k: seen.append(db.read_json(marker)) or []):
+                library._worker('connect', 'one', {})
+        finally:
+            library._JOB.update(saved)
+        self.assertEqual((seen[0]['running'], seen[0]['action'], seen[0]['pid']), (True, 'connect', os.getpid()))
+        self.assertFalse(db.read_json(marker)['running'])
+
+    def test_alive_counts_an_access_denied_process_as_alive(self):
+        """Windows OpenProcess fails with access denied for a protected process (pid 4, System): it exists, so it counts."""
+        self.assertTrue(config.STORE.resolve().is_relative_to(Path(tempfile.gettempdir()).resolve()))
+        import os
+        from kbsys import library
+        if os.name != 'nt':
+            self.skipTest('Windows only')
+        self.assertTrue(library._alive(4))
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

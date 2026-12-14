@@ -828,7 +828,7 @@ def _text_files(root, folders, suffixes):
     for folder in folders:
         base = root / folder
         for path in sorted(base.rglob("*") if base.is_dir() else ()):
-            if path.is_file() and path.suffix.lower() in suffixes and "__pycache__" not in path.parts:
+            if path.is_file() and path.suffix.lower() in suffixes and not config.not_project(path.relative_to(root)):
                 yield path
     yield from (p for p in sorted(root.glob("*")) if p.is_file() and p.suffix.lower() in suffixes)
 
@@ -889,7 +889,7 @@ def _undeclared_imports(root):
     declared = {re.split(r"[=<>~!\[; ]", line.strip(), maxsplit=1)[0].lower().replace("_", "-") for line in requirements.read_text(encoding="utf-8").splitlines()
                 if line.strip() and not line.lstrip().startswith("#")}
     provided = {top for top, dists in _top_level_modules().items() if {d.lower().replace("_", "-") for d in dists} & declared}
-    local = {p.stem for folder in ("scripts", "tools", "tests") for p in (root / folder).rglob("*.py")} | {p.name for folder in ("scripts", "tools", "tests") for p in (root / folder).rglob("*") if p.is_dir()}
+    local = {p.stem for folder in ("scripts", "tools", "tests") for p in (root / folder).rglob("*.py")} | {p.name for folder in ("scripts", "tools", "tests") for p in (root / folder).rglob("*") if p.is_dir() and "node_modules" not in p.parts}
     for path in _text_files(root, ("scripts", "tools"), {".py"}):
         try:
             tree = ast.parse(path.read_text(encoding="utf-8"))

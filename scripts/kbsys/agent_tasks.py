@@ -14,7 +14,7 @@ import json
 import re
 from contextlib import contextmanager
 
-from . import answer, concept_notes, concepts, config, crosscheck, db, relations
+from . import answer, concept_notes, concepts, config, crosscheck, db, relations, workflow
 
 KINDS = ("synthesis", "enrichment", "crosscheck", "answer")
 _STATE = re.compile(r'kb:synthesis-state:(\{.*\})')
@@ -69,12 +69,14 @@ def _note_state(vault, record):
 def list_tasks(con, vault, kind=None, limit=50):
     if kind and kind not in ("synthesis", "enrichment", "crosscheck"):
         raise ValueError(f"unknown kind {kind!r}: use synthesis, enrichment or crosscheck")
-    kinds = [kind] if kind else ["synthesis", "enrichment", "crosscheck"]
+    kinds = [kind] if kind else ["enrichment", "crosscheck"]  # synthesis scans the whole registry (minutes): asked by kind only
     out = {}
     if "synthesis" in kinds:
         registry = concepts.load_registry(con)
         rows = []
         for record in registry.records:
+            if len(rows) >= limit:  # the registry is global: collecting every record took minutes (MCP timeout)
+                break
             _, links, units = concept_notes._collect(con, record, registry, vault)
             eligible = [u for u in units if u.get("status") in ("ok", "human_confirmed")]
             if not links or not eligible:
@@ -104,7 +106,9 @@ def list_tasks(con, vault, kind=None, limit=50):
                              "verifier_so_far": crosscheck._load_report(pid).get("model")})
         out["crosscheck"] = rows[:limit]
     out["note"] = ("Pick one task, call get_ai_task, write the reply exactly in the requested JSON format using "
-                   "only the supplied evidence, then call submit_ai_task. Every item is checked by code.")
+                   "only the supplied evidence, then call submit_ai_task. Every item is checked by code."
+                   + ("" if kind else " Vault-wide Concept Note synthesis tasks: call again with kind='synthesis' "
+                                      "(it scans the whole registry and takes minutes)."))
     return out
 
 
@@ -125,8 +129,11 @@ def get_task(con, kind, task_id, vault, client="mcp-client"):
     elif kind == "enrichment":
         with acting_as_provider("enrichment", client, capture=prompts):
             relations.enrich(con, task_id)
-        how = ('One reply per prompt, keyed by the unit_id inside it: {"<unit_id>": {"intervention": {...}, '
-               '"model": {...}, "evidence_sentence_ids": [...]}}. Values must be copied from the sentences.')
+        keys = {group: ", ".join(f'"{f}": ...' for f in fields) for group, fields in relations.FIELDS.items()}
+        how = ('One reply per prompt, keyed by the unit_id inside it: {"<unit_id>": {"intervention": {'
+               f'{keys["intervention"]}}}, "model": {{{keys["model"]}}}, "evidence_sentence_ids": [...]}}}}. '
+               'Fill only the keys listed in the prompt\'s missing_fields (other keys are ignored); null for unknown. '
+               'Values must be copied from the sentences.')
     elif kind == "crosscheck":
         batch, unit_ids = crosscheck.pending_batch(task_id)
         prompts = [{"system": crosscheck.SYSTEM, "user": crosscheck.provider_prompt(batch)}] if batch else []
@@ -142,6 +149,22 @@ def get_task(con, kind, task_id, vault, client="mcp-client"):
 
 
 def submit_task(con, kind, task_id, vault, reply, client="mcp-client", model=None):
+    """Stops (workflow.ai_submit): a done synthesis is final; a task whose prompts are unchanged after FIX_LIMIT submits
+    is an exception (enrichment and crosscheck never overwrite a stored value). The researcher's CLI runs are not gated."""
+    prompts = lambda: get_task(con, kind, task_id, vault, client)["prompts"]
+    before = prompts()  # also refuses an unknown kind or id
+    final = kind == "synthesis" and (_note_state(vault, concepts.load_registry(con).by_id[task_id])[0] or {}).get("status") == "done"
+
+    def run():
+        result = _submit_task(con, kind, task_id, vault, reply, client, model)
+        done = (result["note_state"] or {}).get("status") == "done" if kind == "synthesis" else prompts() != before
+        return {**result, "ok": done}
+    with workflow.writer_lock():
+        return workflow.ai_submit(config.STORE / workflow.AI_SUBMITS, f"{kind}:{vault}:{task_id}",
+                                  workflow.fingerprint([], before), final, False, run)
+
+
+def _submit_task(con, kind, task_id, vault, reply, client, model):
     if kind == "synthesis":
         if task_id not in concepts.load_registry(con).by_id:
             raise ValueError(f"unknown concept id {task_id!r}: take ids from list_ai_tasks")
@@ -203,14 +226,14 @@ def answer_prompt(con, cfg, question, queries, view="google", vault=None, speed=
     if len(_PREPARED) >= 16:
         _PREPARED.pop(next(iter(_PREPARED)))
     _PREPARED[key] = (copy.deepcopy(out["items"]), copy.deepcopy(out["queries_run"]))
-    from . import discussions, neural
+    from . import neural
     vault = vault or config.default_vault(cfg)
     notes = neural.paper_note_links(vault, {i["paper_id"] for i in out["items"]})
     decisions = neural.decisions_for(con, vault, question, {i["paper_id"] for i in out["items"]})   # AN-17/AN-19: not items
     links = [{"n": n, "id": i["id"], "item_type": neural.item_type(i.get("sentence_kind"), i["kind"] == "unit"), **notes[i["paper_id"]]}
              for n, i in enumerate(out["items"], 1)]   # NW-12: same numbers as the prompt; out["items"] stays untouched (AN-13 digest)
     head = {"items_found": len(out.get("items") or []), "items_digest": _items_digest(out["items"]),
-            "answer_protocol": discussions.protocol(), "not_found": out["not_found"], "not_found_message": out["not_found_message"],
+            "answer_rules": "get_answer_rules (once per chat; not repeated here)", "not_found": out["not_found"], "not_found_message": out["not_found_message"],
             "overview": out.get("overview"), "scope_note": out.get("scope_note"), **({"decisions": decisions} if decisions else {})}
     if numbers is not None:
         full = neural.fetch_items(head, out["items"], numbers, out.get("papers") or {})
@@ -249,6 +272,8 @@ def answer_check(con, cfg, question, queries, reply, view="google", vault=None, 
     with acting_as_provider("answer", client, model, replies=lambda s, u: text):
         out = answer.answer(con, cfg, question, view=view, speed=speed, vault=vault, queries=queries,
                             snapshot=copy.deepcopy(kept) if kept else None)
+    if out.get("layout_error"):   # AN-21: a refused layout field is the client's to fix, never a silent four-part answer
+        raise ValueError(out["layout_error"])
     digest = _items_digest(out["items"])
     if items_out is not None:
         items_out.extend(out["items"])

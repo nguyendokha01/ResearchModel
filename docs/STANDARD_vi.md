@@ -1,27 +1,27 @@
 <!-- GENERATED from config/standard.yaml by `python scripts/kb.py standard --write-docs`. Do not edit by hand. -->
 
-# Quy chuẩn phân tích v1.4 (đã đóng băng) - bản tiếng Việt
+# Quy chuẩn phân tích v1.10 (đã đóng băng) - bản tiếng Việt
 
 Đây là bản tóm tắt cho nhà nghiên cứu duyệt. Mỗi điều khoản là một luật mà mọi AI và mọi chương trình trong dự án phải theo. **Chặn** = vi phạm thì bị từ chối; **Cảnh báo** = chỉ báo cáo. **Đã có code kiểm** = đã có hàm thực hiện luật này, có thể mới kiểm một phần; **chưa có code kiểm** = luật đã ghi nhưng chưa có hàm kiểm tự động. Giai đoạn G3 sẽ đo đầy đủ từng điều khoản. Điều kiện đạt/không đạt đo được nằm trong bản tiếng Anh (`docs/STANDARD.md`).
 
 | Bước | Tên | Số điều khoản | Chặn | Đã có code kiểm |
 |---|---|---|---|---|
 | IN | Nhập bài và trùng lặp | 10 | 7 | 9 |
-| CHR | Ký tự và mã hóa | 8 | 7 | 7 |
-| CH | Tách câu, đoạn, bảng, mục | 12 | 11 | 12 |
+| CHR | Ký tự và mã hóa | 9 | 8 | 8 |
+| CH | Tách câu, đoạn, bảng, mục | 13 | 12 | 13 |
 | EV | Đơn vị bằng chứng (AI) | 23 | 17 | 23 |
 | SP | Hồ sơ cấu trúc của bài | 9 | 8 | 9 |
-| FG | Đọc hình và bảng | 5 | 4 | 5 |
+| FG | Đọc hình và bảng | 6 | 5 | 6 |
 | ND | Khái niệm và node | 10 | 9 | 10 |
 | RL | Quan hệ, mâu thuẫn, mạng có kiểu | 11 | 9 | 11 |
 | NC | Thẻ node (AI) | 5 | 3 | 5 |
 | VN | Note trong vault | 10 | 8 | 10 |
 | RT | Truy xuất | 12 | 7 | 12 |
-| AN | Trả lời và bộ kiểm câu trả lời | 20 | 16 | 19 |
+| AN | Trả lời và bộ kiểm câu trả lời | 21 | 16 | 20 |
 | NW | Nhánh mạng neural | 12 | 9 | 9 |
 | RQ | Hàng chờ duyệt và quyết định của người | 7 | 6 | 6 |
 | SF | An toàn và riêng tư | 7 | 7 | 5 |
-| **Tổng** | | **161** | **128** | **152** |
+| **Tổng** | | **165** | **131** | **156** |
 
 ## IN: Nhập bài và trùng lặp
 
@@ -46,6 +46,7 @@
 - **CHR-06** (Chặn, đã có code kiểm): Chỉ sửa ký tự phông khi đã đối chiếu PDF; mã chưa chắc giữ nguyên và bị cảnh báo.
 - **CHR-07** (Chặn, đã có code kiểm): Chỉ số mũ viết dạng ^…; máy phân biệt trích dẫn với con số/đơn vị.
 - **CHR-08** (Chặn, đã có code kiểm): Trang phải đọc bằng OCR thì ghi rõ cách đọc và độ tin cậy; con số đọc bằng OCR phải đối chiếu với PDF.
+- **CHR-09** (Chặn, đã có code kiểm): Ký hiệu mang giá trị hay đơn vị (±, °, ×, ≤, ≥, µ, chữ Hy Lạp) không bị mất: câu đã lưu có ít nhất bằng số lần ký hiệu đó in trong trang.
 
 ## CH: Tách câu, đoạn, bảng, mục
 
@@ -60,7 +61,8 @@
 - **CH-09** (Chặn, đã có code kiểm): Trích dẫn trong câu bắt đúng (cả tác giả-năm), dấu cơ quan không bị coi là trích dẫn, số tham chiếu có trong danh sách tài liệu.
 - **CH-10** (Cảnh báo, đã có code kiểm): Danh sách tài liệu tham khảo: tên có gạch nối giữ nguyên; trường không biết thì để trống.
 - **CH-11** (Chặn, đã có code kiểm): Trích lại từng bài, chạy thử trước; chỉ chạy thật khi không mất chữ nào; mã câu cũ được đổi sang mã mới và file cũ được giữ lại.
-- **CH-12** (Chặn, đã có code kiểm): Giữ toàn văn tìm được ở mức đầy đủ nhất có thể; không bỏ đoạn nào chỉ vì cho là không quan trọng; chữ đầu/cuối trang rời khỏi đoạn nhưng vẫn giữ trong văn bản trang.
+- **CH-12** (Chặn, đã có code kiểm): Giữ toàn văn tìm được ở mức đầy đủ nhất có thể; không bỏ đoạn nào chỉ vì cho là không quan trọng; chữ đầu/cuối trang rời khỏi đoạn nhưng vẫn giữ trong văn bản trang, và mỗi dòng bộ tách bỏ ra được ghi lại (left_out) kèm lý do.
+- **CH-13** (Chặn, đã có code kiểm): Mọi nhãn Hình/Bảng in đầu dòng trong PDF chính là chú thích và phải có bản ghi hình/bảng; câu thân bài nhắc hình/bảng phụ lục không phải chú thích.
 
 ## EV: Đơn vị bằng chứng (AI)
 
@@ -73,7 +75,7 @@
 - **EV-07** (Chặn, đã có code kiểm): Câu đang trích bài khác không được làm 'kết quả'; 'cited_statement' phải ghi rõ nguồn trích.
 - **EV-08** (Cảnh báo, đã có code kiểm): Hướng thay đổi (tăng/giảm/không đổi) phải khớp câu nguồn.
 - **EV-09** (Chặn, đã có code kiểm): Mọi câu thân bài phải được dùng hoặc bỏ có lý do cụ thể.
-- **EV-10** (Chặn, đã có code kiểm): Thuật ngữ về một tên chuẩn và một loại; kết quả/phương pháp mới phải có ít nhất một danh sách thuật ngữ.
+- **EV-10** (Chặn, đã có code kiểm): Thuật ngữ giữ cách viết gốc của bài (không đổi về tên chuẩn) và có một loại; kết quả/phương pháp mới phải có ít nhất một danh sách thuật ngữ.
 - **EV-11** (Chặn, đã có code kiểm): Bài nộp phải có phân loại, lý do, loại bằng chứng, người phân tích; bài chưa nối được với vault không bị loại chỉ vì thế.
 - **EV-12** (Chặn, đã có code kiểm): Kết quả và phương pháp phải dẫn câu dữ liệu, không dẫn chú thích hay tiêu đề.
 - **EV-13** (Chặn, đã có code kiểm): Số đọc từ hình thì không được ghi giá trị; nguồn là bảng thì phải dẫn dòng bảng.
@@ -107,6 +109,7 @@
 - **FG-03** (Chặn, đã có code kiểm): Hình lệch chú thích phải hiện ở mọi nơi dùng hình và truyền sang đơn vị bằng chứng liên quan.
 - **FG-04** (Cảnh báo, đã có code kiểm): Bản đọc hình chỉ còn hiệu lực khi ảnh cắt và câu dẫn không đổi; ô n/N (%) được tách riêng.
 - **FG-05** (Chặn, đã có code kiểm): Bản đọc hình không thay chú thích, bằng chứng trong văn bản hay ảnh cắt; không suy con số từ điểm ảnh.
+- **FG-06** (Chặn, đã có code kiểm): Mọi hình, bảng có gói media; mọi hình, bảng, công thức có ảnh cắt còn trên đĩa với mã băm đúng như manifest.
 
 ## ND: Khái niệm và node
 
@@ -191,8 +194,9 @@
 - **AN-16** (Cảnh báo, đã có code kiểm): Kết quả mâu thuẫn phải nêu cả hai phía kèm trích dẫn; không âm thầm chọn một bên.
 - **AN-17** (Chặn, đã có code kiểm): Thảo luận chỉ lưu khi nhà nghiên cứu nói 'lưu', không phải bằng chứng; knowledge gap chỉ lưu khi họ đồng ý, gồm 3 phần có nhãn; ý chốt chỉ lưu khi họ nói 'chốt', ghi đúng lời họ, ngày và các trích dẫn lúc đó.
 - **AN-18** (Chặn, đã có code kiểm): Mỗi nhận định quan trọng truy ngược được: câu trả lời, nhận định, đoạn trích, mục, trang, bài, nguồn gốc.
-- **AN-19** (Cảnh báo, chưa có code kiểm): AI không chiều theo ý người hỏi khi không có bằng chứng; phản bác phải kèm trích dẫn và nêu cả hai phía nếu có mâu thuẫn; ý đã chốt thì không phản bác lại, khi hỏi lại thì nêu 'bằng chứng – ý chốt'; bằng chứng mới sau ngày chốt chỉ báo một lần.
+- **AN-19** (Cảnh báo, chưa có code kiểm): Khi bạn phản bác, AI đọc lại các mục đã dẫn, tìm lại điểm bị phản bác trong cùng phiên, rồi trả lời giữ, đổi hay chưa đủ để kết luận, kèm câu trích quyết định; chỉ đổi ý khi có mục mới hoặc chỉ ra chỗ đã đọc sai; ý không có nguồn của bạn ghi là 'ý của bạn', không phải bằng chứng; không chiều theo ý người hỏi khi không có bằng chứng, nêu cả hai phía nếu có mâu thuẫn; ý đã chốt thì không phản bác lại, khi hỏi lại thì nêu 'bằng chứng – ý chốt'; bằng chứng mới sau ngày chốt chỉ báo một lần.
 - **AN-20** (Chặn, đã có code kiểm): Trí nhớ brainstorm chỉ là ngữ cảnh, không phải bằng chứng: hồ sơ của bạn (chung cho dự án) và ghi chú chủ đề (riêng từng kho) chỉ nằm trong runtime/brainstorm của dự án; khi hiện ra mang nhãn 'ý của bạn (đã nhớ, ngày)' hoặc 'ghi chú tìm kiếm của AI (ngày)', không vào Phần 1-2; chỉ ghi thêm dòng có ngày và người ghi, không sửa dòng cũ, đầy thì từ chối; 'không tìm thấy' đã nhớ phải tìm lại trước khi dùng; không gửi trí nhớ cho Hermes.
+- **AN-21** (Cảnh báo, đã có code kiểm): Câu trả lời có dẫn chứng mở đầu bằng đủ số câu trả lời ngắn đã kiểm để trả lời mọi phần của câu hỏi (thường 1–3 câu, không bao giờ cắt cho vừa một con số; phần nào kho không có mục thì có câu riêng ghi chưa thấy trong kho) và một nhãn độ chắc từ danh sách cố định; mặc định câu trả lời dừng ở đó (dạng ngắn, nhà nghiên cứu 2026-11-17 B3: chỉ bớt phần viết, không bớt phần đọc); chỉ khi nhà nghiên cứu yêu cầu dạng dài mới thêm một dòng dàn ý theo cách lập luận hợp với bằng chứng (ví dụ mạch A → B → C, liệt kê các kết quả song song, diễn dịch từ một kết quả chung tới trường hợp đang hỏi, quy nạp từ các trường hợp ra quy luật, so sánh, hoặc cách khác), được kiểm như câu suy luận; rồi các đoạn lập luận trong đó câu dẫn chứng và câu suy luận theo thứ tự của AI; câu nào cũng giữ cơ sở và bước kiểm của nó; mỗi mắt xích và mỗi kết quả chung áp vào trường hợp đang hỏi ghi rõ điều kiện (loài, giai đoạn, liều); mắt xích thiếu ghi là chưa thấy trong các mục đã đọc; các ý liệt kê không được nối thành nhân quả khi nguồn không nói vậy; quy luật rút ra bằng quy nạp chỉ dựa trên dòng đếm của code trên các mục đã đọc và nêu các trường hợp trái với nó; mỗi đoạn có thể liệt kê các mục AI xếp ủng hộ và bác, code liệt kê và đếm trên các mục đã đọc; chữ chỉ tần suất (đa số, thường) chỉ xuất hiện trong dòng đếm của code; câu kiến thức của AI giữ nguyên nhãn ngay trong đoạn; câu trích nằm trên trang câu trả lời, mỗi đoạn một lần; các ghi chú không chắc chắn gộp thành một dòng; tiết kiệm token không bao giờ bỏ ngữ cảnh suy luận: sổ phiên giữ đủ mạch thảo luận và là bối cảnh, không phải bằng chứng. Khuôn mặc định là BS (nhà nghiên cứu 2026-12-07, bước BS): trả lời ngắn là các gạch ý kiểu slide nhóm theo từng phần của câu hỏi (mỗi gạch một ý: chiều và con số đúng như nguồn, loài và giai đoạn, tác giả năm, bài tổng quan ghi trích lại), ý chốt hoặc khoảng trống là gạch ➢ in đậm, rồi nhãn độ chắc và một dòng lý do; rồi với mỗi gạch một khối phân tích: bài làm gì (có dẫn chứng), đánh giá, so với bài khác (giống hay khác: có dẫn chứng; vì sao: suy luận); rồi brainstorm của AI (nối ý, ý kiến, hướng cần để ý, thiết kế, hạn chế), mỗi dòng dựa trên mục đã đọc hoặc kiến thức của AI và có nhãn do code in, không bao giờ là bằng chứng; rồi điều chưa thấy trong kho; câu nào cũng giữ cơ sở và bước kiểm của nó; dạng dài AN-21 (dàn ý và đoạn lập luận) chỉ khi nhà nghiên cứu yêu cầu.
 
 ## NW: Nhánh mạng neural
 

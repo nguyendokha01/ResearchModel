@@ -72,6 +72,54 @@ def writer_lock(name='library', timeout=0):
         if target.is_file() and json.loads(target.read_text()).get('token') == token:
             target.unlink()
 
+# AI submit stops (researcher 2026-12-14): an accepted result is final and a failing item gets one try plus one fix
+# round per source revision; only the researcher reopens one (a CLI --redo, never an MCP tool). Node cards count in the
+# card, evidence analysis in analysis_state.json (analysis.max_attempts); figure readings, profiles and AI tasks here.
+FIX_LIMIT = 2
+AI_SUBMITS = 'ai_submits.json'
+
+
+class Refused(ValueError):
+    """An AI submit stopped by accepted_final or fix_limit; nothing was written."""
+
+
+def _ai_fails(path, key, revision):
+    counts = json.loads(Path(path).read_text(encoding='utf-8')) if Path(path).is_file() else {}
+    entry = counts.get(key) or {}
+    return counts, (entry.get('fails', 0) if entry.get('revision') == revision else 0)
+
+
+def ai_refusal(path, key, revision, final, limit=FIX_LIMIT):
+    """Why one more AI submit of `key` is refused, or None (also asked before a paid provider call)."""
+    if final:
+        return (f'accepted_final: {key} already has an accepted result; accepted results are final. '
+                'Only the researcher reopens one (CLI --redo).')
+    fails = _ai_fails(path, key, revision)[1]
+    if fails >= limit:
+        return (f'fix_limit: {fails} failed submits of {key} on this source (limit {limit}: one try plus one fix '
+                'round). It stays an exception: list it, do not retry.')
+    return None
+
+
+def ai_submit(path, key, revision, final, redo, run, limit=FIX_LIMIT):
+    """Run one AI submit under the stops; the caller holds the writer lock. A raise or a result without ok counts as a
+    failed submit of `key` on `revision` (kept in the JSON file `path`); an accepted one clears it. `redo`: no refusal."""
+    refusal = None if redo else ai_refusal(path, key, revision, final, limit)
+    if refusal:
+        raise Refused(refusal)
+    failed = True
+    try:
+        result = run()
+        failed = not (isinstance(result, dict) and result.get('ok'))
+        return result
+    finally:
+        counts, fails = _ai_fails(path, key, revision)
+        if (failed or key in counts) and Path(path).parent.is_dir():  # an unknown paper id gets no folder in the store
+            counts.pop(key, None)
+            if failed:
+                counts[key] = {'revision': revision, 'fails': fails + 1}
+            atomic_json(path, counts)
+
 def checkpoint_path(stage, scope):
     return config.STORE / 'workflow' / (hashlib.sha256((stage + ':' + scope).encode()).hexdigest()[:24] + '.json')
 
@@ -119,7 +167,27 @@ def checkpoint(stage, scope, inputs, outputs, operation, options=None):
         atomic_json(path, state)
         raise
 
-def status():
+_BRIEF = ('stage', 'scope', 'status', 'started', 'ended', 'error', 'path', 'action', 'vault', 'running')  # job_last.json: action..running
+_SHOWN = 10
+
+def _brief(name, value):
+    """One bounded row per file: never `result`, fingerprints or path lists (one `structure` result was 700 KB, the
+    whole reply 5.9 MB). `file` names the checkpoint for the full text (`status(full=True)`)."""
+    row = {'file': name}
+    for key in _BRIEF:
+        item = value.get(key)
+        if isinstance(item, (str, int, float)):
+            row[key] = item[:300] if isinstance(item, str) else item
+    missing = value.get('missing_outputs')
+    missing = missing if isinstance(missing, list) else []
+    row['missing_outputs'] = [str(p)[:300] for p in missing[:_SHOWN]]
+    if len(missing) > _SHOWN:
+        row['missing_outputs_total'] = len(missing)
+    return row
+
+def status(full=False):
+    """Durable checkpoints. Default: `_brief` rows (MCP, web page, `kb.py steps --status`); `full=True`: every file whole.
+    ponytail: one row per file, ~370 B each; add a stage/status filter if the library reaches thousands of checkpoints."""
     folder = config.STORE / 'workflow'
     results = []
     for path in sorted(folder.glob('*.json')):
@@ -127,7 +195,7 @@ def status():
             value = json.loads(path.read_text(encoding='utf-8'))
             if not isinstance(value, dict):
                 raise ValueError('Expected checkpoint object')
-            results.append(value)
         except (ValueError, OSError) as exc:
-            results.append({'status': 'invalid', 'path': str(path), 'error': str(exc), 'cache_hit': False})
+            value = {'status': 'invalid', 'path': str(path), 'error': str(exc), 'cache_hit': False}
+        results.append(value if full else _brief(path.name, value))
     return results

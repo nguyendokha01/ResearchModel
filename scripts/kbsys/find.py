@@ -31,6 +31,7 @@ SKIP_SECTIONS = ("references", "front_matter", "acknowledgements", "funding", "a
 # analysts whose units came from rule scripts (section-position labelling), not an AI reading the paper (D3.18)
 HEURISTIC_ANALYSTS = ('hermes/kr-auto',)
 REVIEW_TYPES = ("review", "systematic_review", "meta_analysis", "commentary")
+REVIEW_WEIGHT = 0.8  # primary research above a review (find's ranking; neural's graph route uses it too)
 UNIT_WEIGHT = {"result": 1.3, "conclusion": 1.15, "method_detail": 1.0, "interpretation": 0.95,
                "limitation": 0.9, "hypothesis": 0.85, "cited_statement": 0.75, "background": 0.65}
 SECTION_WEIGHT = {"results": 1.1, "results_discussion": 1.05, "abstract": 1.0, "conclusion": 1.0,
@@ -415,13 +416,19 @@ def _sentence_hit(s):
     }
 
 
+def evidence_weight(unit, review):
+    """The unit-type and review part of `_weight` for a sentence: its owning unit (None: a plain sentence) and whether
+    its paper is a review (NW-02: neural's graph route ranks secondhand text as find does)."""
+    return (UNIT_WEIGHT.get(unit["unit_type"], 0.85) if unit else 0.85) * (REVIEW_WEIGHT if review else 1.0)
+
+
 def _weight(hit):
     w = UNIT_WEIGHT.get(hit["unit_type"], 0.85) if hit["kind"] == "unit" else 0.85
     w *= max(SECTION_WEIGHT.get(s, 0.85) for s in hit["sections"] or [""])
     if hit["kind"] == "sentence":
         w *= KIND_WEIGHT.get(hit.get("sentence_kind"), 1.0)
     if hit["review_paper"]:
-        w *= 0.8
+        w *= REVIEW_WEIGHT
     if hit.get("status") == "flagged":
         w *= 0.9
     return w

@@ -5,6 +5,7 @@ from contextlib import nullcontext
 from . import config, db, workflow
 
 STEPS = ('ingest', 'quality', 'structure', 'analyze', 'connect', 'vectors', 'notes')
+PAPER_STAGE_VERSION = 1  # cache key of the per-paper stages (quality, structure, analyze) besides the paper's own files
 
 def _papers(con, vault):
     return [r[0] for r in con.execute('SELECT paper_id FROM paper_vaults WHERE vault=? ORDER BY paper_id', (vault,))]
@@ -73,9 +74,12 @@ def run(con, cfg, vault, step, say=print, limit=None, structured_ai=False, struc
             con.commit()
             return [state]
         if step in ('quality', 'structure', 'analyze'):
+            # Per paper: its own files and PAPER_STAGE_VERSION, not the code hashes (KE_HOACH_BRAIN §5 B6): a commit
+            # must not rerun and rewrite every done paper of the vault (rule 9). Bump the version to rerun them all.
+            options['version'] = PAPER_STAGE_VERSION
             for pid in pids[:limit] if limit else pids:
                 folder = db.paper_dir(pid)
-                base = code + [folder / name for name in ('metadata.json', 'sentences.jsonl', 'tables.jsonl', 'figures.jsonl')]
+                base = [folder / name for name in ('metadata.json', 'sentences.jsonl', 'tables.jsonl', 'figures.jsonl')]
                 meta = db.read_json(folder / 'metadata.json', {}) or {}
                 for source in meta.get('source_files', []):
                     if source.get('path'):
@@ -230,12 +234,16 @@ def build_media(pid, regions_path=None, persist=True):
     return media.build(pid, regions=regions, persist=persist)
 
 def _structure_inventory(pid):
-    from . import structure
+    from . import conform, conform_chunk, structure
     inventory = structure.build(pid)
     manifest = build_media(pid)
-    return {'inventory': inventory, 'media_inventory_status': manifest['status'],
-            'media_cache_hit': manifest['cache_hit'], 'status': 'source_inventory',
-            'scientific_acceptance': 'not_assessed', 'region_completeness': 'not_assessed'}
+    result = {'inventory': inventory, 'media_inventory_status': manifest['status'],
+              'media_cache_hit': manifest['cache_hit'], 'status': 'source_inventory',
+              'scientific_acceptance': 'not_assessed', 'region_completeness': 'not_assessed'}
+    missing = list(conform_chunk.objects_have_verified_crops(conform.Paper(pid, db.paper_dir(pid))))
+    if missing:  # FG-06 (SX.3 gate): a figure, table or formula without a verified crop waits for a look
+        result.update(waiting=True, crops_missing=missing[:20])
+    return result
 
 def _analyze_one(con, vault, pid, runner, say, cfg, structured_ai=False, structured_max_chunks=1):
     before = db.read_json(db.paper_dir(pid) / 'analysis_state.json', {}) or {}

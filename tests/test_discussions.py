@@ -11,7 +11,12 @@ class DiscussionTests(unittest.TestCase):
 
     def test_protocol_and_save_via_mcp(self):
         rules = mcp_server.call_tool(self.con, config.load(), "get_answer_rules", {})["protocol"]
-        self.assertIn("## 1. Tra cứu", rules)
+        self.assertIn("## 2. One answer layout (AN-21)", rules)
+        from kbsys import standard   # G7 P1 review: the protocol's literal lists are the AN-21 params (rule 7), the chat keeps struck rows
+        for word in standard.param("AN-21", "confidence_labels") + standard.param("AN-21", "frequency_words"):
+            self.assertIn(word, rules)
+        self.assertIn("a struck one stays struck", rules)
+        self.assertIn("checked sentences as returned", mcp_server.INSTRUCTIONS)
         first = mcp_server.call_tool(self.con, config.load(), "save_discussion",
                                      {"vault": "one", "title": "H3K9me3 / vitrification?", "markdown": "See [[Lee 2025]]."})
         second = discussions.save("one", "H3K9me3 / vitrification?", "Second talk.")

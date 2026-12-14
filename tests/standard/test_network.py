@@ -223,8 +223,11 @@ class Detectors(unittest.TestCase):
                 ("keyword host", {"scripts__net2.py": "from http.server import HTTPServer\nHTTPServer(None, server_address=(HOST, 8))\n"}, "HOST"),
                 ("0.0.0.0 in a .bat", {"2 - Open.bat": "python web.py --host 0.0.0.0\n"}, "opens a listener"),
                 ("google key", {"config__x.yaml": "key: AIza" + "A" * 35 + "\n"}, "API key"),
+                ("a worktrees folder outside .claude is scanned", {"config__worktrees__x.yaml": "key: AIza" + "A" * 35 + "\n"}, "API key"),
                 ("quoted key assignment", {"scripts__k.py": "api_key = '" + "a1b2c3d4e5" * 3 + "'\n"}, "API key"),
                 ("undeclared import", {"scripts__i.py": "import requests\n"}, "imports requests"),
+                ("an npm folder is no local module", {"tools__x__node_modules__entities__index.js": "\n",
+                                                      "tools__own.py": "import entities\n"}, "imports entities"),
                 ("no .gitignore line", {".gitignore": "cache/\n"}, ".gitignore")):
             with self.subTest(name), tempfile.TemporaryDirectory() as t:
                 got = scan(Path(t), **files)
@@ -233,6 +236,10 @@ class Detectors(unittest.TestCase):
             root = cases.project(Path(t))
             put(root / "config" / "secrets.yaml", "deepseek_api_key: " + "k" * 40 + "\n")
             put(root / "scripts" / "uses_local.py", "import web\nimport yaml\n")
+            self.assertEqual(found("SF-07", root), [])
+        with tempfile.TemporaryDirectory() as t:  # another checkout under .claude/worktrees is not this project
+            root = cases.project(Path(t))
+            put(root / ".claude" / "worktrees" / "x" / "config" / "k.yaml", "api_key: '" + "a1b2c3d4e5" * 3 + "'\n")
             self.assertEqual(found("SF-07", root), [])
 
 

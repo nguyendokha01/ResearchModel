@@ -117,6 +117,29 @@ class RenderTests(unittest.TestCase):
             self.assertIn(expected, sources)
         self.assertNotIn("p1:S0001", page.split("Bằng chứng từ tài liệu (nguồn)")[0].replace('title="p1:E0001"', ""))   # ids only in sources / tooltips
 
+    def test_bs_html_marker_links(self):
+        """Step BS: every [#n] of the short answer, the analysis and the brainstorm links to a block anchor that shows item n's
+        verbatim quote, its sentence id, page and section; the page stays self-contained."""
+        from .test_answer_layout import CARDS, ITEMS, bs
+        page = answer.render_html(answer.check_parts(bs(), ITEMS, CARDS), ITEMS, "q", None, CARDS)
+        ids = re.findall(r'\sid="([^"]+)"', page)
+        self.assertEqual(len(ids), len(set(ids)), ids)
+        sections = dict(re.findall(r'<section id="([^"]+)">(.*?)</section>', page, re.S))
+        self.assertTrue({"short", "a1", "a2", "bs"} <= set(sections), list(sections))
+        for key in ("short", "a1", "a2", "bs"):
+            body = sections[key].split('<div id="')[0]   # the rows; the quotes of the block follow them
+            self.assertEqual(re.findall(r"\[#\d+\](?!</a>)", body), [], key)   # every marker is a link
+            targets = re.findall(r'<a href="#([^"]+)">\[#(\d+)\]</a>', body)
+            self.assertTrue(targets, key)
+            for target, n in targets:
+                item = ITEMS[int(n) - 1]
+                shown = page.split(f' id="{target}"', 1)[1].split(' id="', 1)[0]
+                for expected in (html.escape(item["text"]), item["sentence_ids"][0], f"tr. {item['pages'][0]}", "results"):
+                    self.assertIn(expected, shown, (key, target))
+        self.assertIn("[#2]</a>", sections["bs"])   # the code label "(suy luận từ [#1], [#2])" links too
+        self.assertNotIn("<script", page.lower())
+        self.assertNotIn("http", page)
+
     def test_part_1_lines_of_the_markdown_start_with_the_item_number(self):
         items = [unit(1, "Cells were counted after warming."), unit(2, "Cells were washed after warming.")]
         checked = answer.check_parts(cites(1, 2), items, {"p1": CARD})

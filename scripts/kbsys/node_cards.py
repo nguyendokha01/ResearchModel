@@ -28,7 +28,7 @@ RELATIONS = {
     "derived_from", "parent_technique", "part_of", "associated_with",
 }
 REGISTRY_TO_CARD = {
-    "molecule": "substance", "method": "protocol", "species": "organism",
+    "molecule": "substance", "method": "technique", "species": "organism",  # an ordered procedure is a type correction to protocol
     "cell_type": "cell_type", "concept": "concept", "topic": "topic",
 }
 REVIEW_TYPES = set(find.REVIEW_TYPES)
@@ -195,7 +195,6 @@ def _paper_payload(record: Mapping[str, Any], paper_id: str, units: Sequence[Map
     source_ids = sorted(mandatory | context, key=lambda sid: (rows[sid].get("seq", 0), sid))
     sources = [{
         "id": sid,
-        "sentence_id": sid,
         "paper_id": paper_id,
         "section": rows[sid].get("section"),
         "subsection": rows[sid].get("subsection"),
@@ -207,6 +206,7 @@ def _paper_payload(record: Mapping[str, Any], paper_id: str, units: Sequence[Map
         "direct_mention": sid in direct,
         "evidence_sentence": sid in evidence_ids,
         "context": sid in context and sid not in mandatory,
+        **({"citations": [c.get("marker") for c in rows[sid]["citations"]]} if rows[sid].get("citations") else {}),
     } for sid in source_ids]
     return {
         "paper": _paper_info(paper_id),
@@ -265,14 +265,44 @@ def _protocol_variants(record: Mapping[str, Any], vault: str, paper_ids: Sequenc
         profile = node_profile.build(record, vault, paper_ids, units, persist=False, con=con)
     except (OSError, ValueError, TypeError, KeyError):
         return []
+    # The texts of steps and details are task sentences already: the task carries their IDs only (one copy of each).
+    ids = lambda refs: [ref.get("sentence_id") for ref in refs or () if ref.get("sentence_id")]
     variants = []
     for paper in profile.get("papers") or ():
         for variant in paper.get("protocol_variants") or ():
-            variants.append({"paper_id": paper.get("paper_id"), **variant})
+            details = {key: [{**{k: v for k, v in item.items() if k != "sources"}, "sentence_ids": ids(item.get("sources"))}
+                             for item in detail.get("items") or ()]
+                       for key, detail in (variant.get("details") or {}).items() if (detail or {}).get("items")}
+            variants.append({"paper_id": paper.get("paper_id"),
+                             **{k: variant.get(k) for k in ("variant_id", "name", "status", "basis")},
+                             "step_sentence_ids": list(dict.fromkeys(ids(variant.get("steps")) + ids(variant.get("sources")))),
+                             "details": details})
     return variants
 
 
+# Value form of each field kind the checker reads (node_cards._check_enums / _check_structured_rows / _iter_statements).
+_FORMS = {
+    "statement": "a statement {text, sentence_ids, attribution, hedge}",
+    "enum_list": "a list of {value, sentence_ids}",
+    "concentration_rows": "a list of rows {value, unit, sentence_ids} (add time or temperature when the sentence gives it; "
+                          "hedge/attribution as for a statement)",
+    "statements_map": "an object {<subclass name>: statement}",
+}
+
+
+def _field_forms(schema: Mapping[str, Any]) -> str:
+    """The type fields of each kind that has a stated form, with that form: 'a, b = form; c = form'."""
+    names = {kind: [] for kind in _FORMS}
+    for type_def in (schema.get("types") or {}).values():
+        for name, definition in (type_def.get("fields") or {}).items():
+            kind = definition.get("kind") if isinstance(definition, dict) else None
+            if kind in names and name not in names[kind]:
+                names[kind].append(name)
+    return "; ".join(f"{', '.join(fields)} = {_FORMS[kind]}" for kind, fields in names.items() if fields)
+
+
 def _reply_schema(schema: Mapping[str, Any]) -> Dict[str, Any]:
+    common = [key for key in schema.get("common_fields") or {} if key != "related"]
     return {
         "type": "object",
         "required": ["source_revision", "node_type", "fields"],
@@ -280,7 +310,13 @@ def _reply_schema(schema: Mapping[str, Any]) -> Dict[str, Any]:
             "source_revision": {"type": "string"},
             "node_type": {"enum": list(schema.get("allowed_types") or ALLOWED_TYPES)},
             "type_justification": schema.get("statement"),
-            "fields": {"type": "object", "description": "Fields in schema.common_fields plus the selected type fields"},
+            "fields": {"type": "object", "required": common,
+                       "description": "Every common field (a statement or {\"status\": \"not_found_in_vault\"}) plus the "
+                                      "selected type's fields; each enum or enum_list value is "
+                                      "{\"value\": ..., \"sentence_ids\": [...]}. Forms: " + _field_forms(schema) +
+                                      ". Fill a structured field whenever a cited sentence (or the card's own statement "
+                                      "of it) gives the value; use not_found_in_vault or [] only when no cited sentence "
+                                      "gives it."},
             "related": {"type": "array"},
         },
     }
@@ -355,9 +391,9 @@ def task(con, vault: str, name: str, include_sentence_ids: Iterable[str] | None 
     protocol_variants = _protocol_variants(record, vault, paper_ids, units, con)
     protocol_ids_by_paper = defaultdict(set)
     for variant in protocol_variants:
-        for ref in (variant.get("sources") or []) + (variant.get("steps") or []):
-            if ref.get("paper_id") and ref.get("sentence_id"):
-                protocol_ids_by_paper[ref["paper_id"]].add(ref["sentence_id"])
+        if variant.get("paper_id"):
+            protocol_ids_by_paper[variant["paper_id"]].update(variant["step_sentence_ids"], (  # details: their text too
+                sid for items in variant["details"].values() for item in items for sid in item["sentence_ids"]))
     papers, all_sources, all_units, all_captions = [], [], [], []
     payloads = []
     related = []
@@ -445,7 +481,6 @@ def task(con, vault: str, name: str, include_sentence_ids: Iterable[str] | None 
         "schema": schema,
         "papers": sorted(papers, key=lambda row: row["paper_id"]),
         "sentences": source_sentences,
-        "source_sentences": source_sentences,
         "evidence_units": evidence,
         "protocol_variants": protocol_variants,
         "captions": captions,
@@ -461,10 +496,16 @@ def task(con, vault: str, name: str, include_sentence_ids: Iterable[str] | None 
                      "rejected_include_sentence_ids": include_rejected},
         "instructions": (
             "Use only the supplied sentence IDs. Write concise canonical-English paraphrases; do not type quotes. "
-            "The code will copy verbatim quotes. Check every statement against its cited sentences. Preserve hedges, "
-            "association, non-significance, and causal strength. Attribute review papers and cited studies as secondary "
-            "evidence. Use status not_found_in_vault instead of guessing. A type correction requires a source-grounded "
-            "type_justification."
+            "The code will copy verbatim quotes. Check every statement against its cited sentences and say only what "
+            "they say: add no scope, species or method they do not name, and never state how many papers in the vault "
+            "study the node. Keep the dose, species and stage (and timing) that the cited sentence gives. Preserve hedges, "
+            "association, non-significance, and causal strength. Attribute review papers as review. A sentence that "
+            "reports other work (it carries citations such as [35], typically in the Introduction or Discussion) is "
+            "cited_study, never primary. A field that no supplied sentence answers is {\"status\": \"not_found_in_vault\"}; "
+            "never fill a field with a sentence that does not answer it (a methods line is not a definition, a caution "
+            "or how the node is cited). how_cited: sentences that cite other work about the node answer it. cross_paper: "
+            "when sentences of two or more papers are supplied, compare what they report. A type correction requires a "
+            "source-grounded type_justification."
         ),
         "reply_schema": _reply_schema(schema),
         "source_revision": revision,
@@ -526,6 +567,10 @@ def _check_statement(path: str, statement: Mapping[str, Any], source_map: Mappin
     cited = [source_map[sid] for sid in ids]
     if any(row.get("hedges") for row in cited) and statement.get("hedge") != "hedged":
         problems.append(_problem("hedge_dropped", path, "A cited source is hedged; the statement must retain a hedge"))
+    if statement.get("attribution") == "primary" and all(
+            row.get("section") == "introduction" and row.get("citations") for row in cited):
+        problems.append(_problem("cited_attribution", path, "An Introduction sentence with citations reports other "
+                                                            "work: use cited_study, not primary"))
     papers = _paper_cards(payload)
     if any(papers.get(row["paper_id"], {}).get("evidence_type") == "review" for row in cited):
         if statement.get("attribution") not in ("review", "cited_study"):
@@ -833,9 +878,40 @@ def _validate(reply: Mapping[str, Any], payload: Mapping[str, Any]) -> Tuple[Dic
     return card, problems
 
 
+# Card loop stop (researcher 2026-12-14): a first try plus one fix round per node and source revision; an accepted,
+# non-stale card is final. Only the researcher reopens either (CLI `node-card submit --redo`; never over MCP).
+FIX_LIMIT = workflow.FIX_LIMIT  # one value for every AI submit stop
+
+
+def _refused(code: str, detail: str, payload: Mapping[str, Any]) -> Dict[str, Any]:
+    return {"ok": False, "status": "refused", "problems": [_problem(code, "", detail)],
+            "source_revision": payload["source_revision"]}
+
+
+_FINAL = ("accepted_card_final", "This node already has an accepted card; accepted cards are final. "
+          "Only the researcher reopens one (kb.py node-card submit --redo).")
+
+
+def _limit(fails):
+    return "fix_limit", (f"{fails} failed submits on this source already (limit {FIX_LIMIT}: one try plus one fix round). "
+                         "The node stays an exception; list it, do not retry.")
+
+
+def _fails(prior, revision):
+    return int(prior.get("failed_submits") or 0) if prior.get("failed_revision") == revision else 0
+
+
+def _final(vault, concept_id, prior):
+    return prior.get("status") == "accepted" and _current_card_state(vault, concept_id)[1] != "stale"
+
+
 def submit(con, vault: str, name: str, reply: Mapping[str, Any], analyst: str = "mcp-client",
-           include_sentence_ids: Iterable[str] | None = None) -> Dict[str, Any]:
+           include_sentence_ids: Iterable[str] | None = None, redo: bool = False) -> Dict[str, Any]:
     """Validate and atomically store a card, retaining needs_fix results for repair.
+
+    Refused without a write (unless ``redo``): a different card for a node whose accepted card is not stale
+    (``accepted_card_final``), and a submit after FIX_LIMIT failed ones on the same source (``fix_limit``).
+    A failed submit never replaces an accepted card, even a stale one.
 
     The task is rebuilt with the same includes the analyst used: the explicit argument plus the reply's
     ``include_sentence_ids`` (same eligibility rules as ``task``; rejected IDs stay unknown).
@@ -848,6 +924,21 @@ def submit(con, vault: str, name: str, reply: Mapping[str, Any], analyst: str = 
     card, problems = _validate(reply, payload)
     record = payload["node"]
     path = _safe_card_path(vault, record["concept_id"])
+    prior = _raw_card(vault, record["concept_id"]) or {}
+    revision = payload["source_revision"]
+    fails = _fails(prior, revision)
+    if not redo:
+        if _final(vault, record["concept_id"], prior):
+            if not problems and prior.get("card") == card:  # the same card again: nothing to change
+                return {"ok": True, "status": "accepted", "problems": [], "path": str(path), "source_revision": revision}
+            return _refused(*_FINAL, payload)
+        if fails >= FIX_LIMIT:
+            return _refused(*_limit(fails), payload)
+    fails = fails + 1 if problems else 0
+    if problems and prior.get("status") == "accepted":  # keep the accepted card; only count the failure
+        with workflow.writer_lock():
+            workflow.atomic_json(path, {**prior, "failed_submits": fails, "failed_revision": revision})
+        return {"ok": False, "status": "needs_fix", "problems": problems, "path": str(path), "source_revision": revision}
     status = "accepted" if not problems else "needs_fix"
     # Inventory = every unit the node had when the card was written, not only the capped task's units: otherwise a
     # node over the 500-sentence cap reads "current_with_new_evidence" forever right after a fresh card.
@@ -858,7 +949,8 @@ def submit(con, vault: str, name: str, reply: Mapping[str, Any], analyst: str = 
     stored = {"card": card, "analyst": str(analyst or "mcp-client"), "created_at": config.now(),
               "paper_ids": [paper.get("paper_id") for paper in payload.get("papers") or () if paper.get("paper_id")],
               "unit_ids": list(dict.fromkeys(task_units + [u.get("unit_id") for u in all_units if u.get("unit_id")])),
-              "source_revision": payload["source_revision"], "validation": {"problems": problems}, "status": status}
+              "source_revision": payload["source_revision"], "validation": {"problems": problems}, "status": status,
+              "failed_submits": fails, "failed_revision": revision}
     with workflow.writer_lock():  # single lock name "library" for all store/vault writes
         workflow.atomic_json(path, stored)
     return {"ok": not problems, "status": status, "problems": problems, "path": str(path),
@@ -953,13 +1045,18 @@ def _analyst(settings):
     return f"{settings['provider']}/{answer.model_of(settings) or 'default'}"
 
 
-def run(con, vault, name, provider=None, model=None, reasoning=None, max_attempts=3, timeout=None):
+def run(con, vault, name, provider=None, model=None, reasoning=None, max_attempts=FIX_LIMIT, timeout=None):
     """Run a configured provider for one node card, retaining raw replies for reuse."""
     if not isinstance(max_attempts, int) or max_attempts < 1:
         raise ValueError("max_attempts must be at least 1")
     started = time.monotonic()
     payload = task(con, vault, name)
     concept_id = payload["node"]["concept_id"]
+    prior = _raw_card(vault, concept_id) or {}
+    fails = _fails(prior, payload["source_revision"])  # refuse before any paid call, as submit would after it
+    why = _FINAL if _final(vault, concept_id, prior) else _limit(fails) if fails >= FIX_LIMIT else None
+    if why:
+        return {**_refused(*why, payload), "attempts": 0, "tokens": {}, "seconds": round(time.monotonic() - started, 3)}
     folder = _reply_folder(vault, concept_id)
     settings = analysis_transport.provider_settings(provider, model, reasoning, timeout, task="node_card")
     analyst = _analyst(settings)
@@ -1015,6 +1112,9 @@ def run(con, vault, name, provider=None, model=None, reasoning=None, max_attempt
                 continue
             raise
         _mark_reply_processed(reply_path, result)
+        if result.get("status") == "refused":  # a retry cannot pass: no more paid calls
+            return {**result, "attempts": attempts, "tokens": usage_total,
+                    "seconds": round(time.monotonic() - started, 3)}
         if result.get("ok"):
             return {**result, "status": result.get("status", "accepted"), "attempts": attempts,
                     "tokens": usage_total, "seconds": round(time.monotonic() - started, 3)}
@@ -1033,9 +1133,10 @@ def _run_log(row):
         stream.write(analysis_transport.dumps(row) + "\n")
 
 
-def run_pending(con, vault, limit=None, provider=None, model=None, reasoning=None, max_attempts=3, timeout=None):
+def run_pending(con, vault, limit=None, provider=None, model=None, reasoning=None, max_attempts=FIX_LIMIT, timeout=None,
+                paper_id=None):
     """Run pending cards in :func:`pending` order and append one audit line per node."""
-    rows = pending(con, vault)
+    rows = pending(con, vault, paper_id=paper_id)
     if limit is not None:
         if not isinstance(limit, int) or limit < 0:
             raise ValueError("limit must be a non-negative integer")
@@ -1073,13 +1174,19 @@ def run_pending(con, vault, limit=None, provider=None, model=None, reasoning=Non
     return results
 
 
-def pending(con, vault: str) -> List[Dict[str, Any]]:
-    """Return vault-linked nodes lacking a current accepted card, by evidence then papers."""
+def pending(con, vault: str, paper_id: str | None = None) -> List[Dict[str, Any]]:
+    """Return vault-linked nodes lacking a current accepted card, by evidence then papers.
+
+    `paper_id`: only the missing cards of nodes that paper brings into the vault (below the ND-05 threshold
+    without it); refreshes and nodes shown before it are older papers' cards (U7, frozen by NP L4)."""
+    if paper_id is not None and not con.execute("SELECT 1 FROM paper_vaults WHERE vault=? AND paper_id=?",
+                                                (vault, paper_id)).fetchone():
+        raise ValueError(f"Unknown paper in vault {vault}: {paper_id}")   # a typo must not read as "nothing to do"
     with structure.stamp_scope():  # read-only: hash each paper's files once, not once per evidence unit (10+ min -> seconds)
-        return _pending(con, vault)
+        return _pending(con, vault, paper_id)
 
 
-def _pending(con, vault: str) -> List[Dict[str, Any]]:
+def _pending(con, vault: str, paper_id: str | None = None) -> List[Dict[str, Any]]:
     registry = _registry(con)
     request_cache, cache_key = {}, _registry_cache_key()
     ids = [row[0] for row in con.execute(
@@ -1093,13 +1200,17 @@ def _pending(con, vault: str) -> List[Dict[str, Any]]:
         links, paper_ids, units = _node_inputs(con, vault, record, registry)  # the same inputs the currency check needs
         request_cache[("node_inputs", vault, concept_id, cache_key)] = (links, paper_ids, units)
         cn = __import__("kbsys.concept_notes", fromlist=["shown_in_vault"])
-        if not cn.shown_in_vault(cn._collect(con, record, registry, vault)[1], units):  # same links as _refresh (descendants)
+        by_paper = cn._collect(con, record, registry, vault)[1]
+        if not cn.shown_in_vault(by_paper, units):  # same links as _refresh (descendants)
             continue  # below the vault threshold: no note, so no card
+        if paper_id is not None and cn.shown_in_vault({p: r for p, r in by_paper.items() if p != paper_id},
+                                                      [u for u in units if u.get("paper_id") != paper_id]):
+            continue  # shown without this paper: not its node
         state = _raw_card(vault, concept_id)
         currency = "missing"
         if state and state.get("status") == "accepted":
             _, currency, _ = _current_card_state(vault, concept_id, request_cache)
-        if currency == "current":
+        if currency == "current" or (paper_id is not None and currency != "missing"):
             continue
         rows.append({"concept_id": concept_id, "name": record["name"], "type": record.get("type"),
                      "candidate_type": _candidate_type(record), "evidence_count": len(units),
@@ -1149,6 +1260,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     submit_parser.add_argument("--analyst", default="cli")
     submit_parser.add_argument("--include-sentence-id", "--include-sentence-ids", action="append", default=[],
                                help="Same includes used with `task` (also read from the reply's include_sentence_ids)")
+    submit_parser.add_argument("--redo", action="store_true",
+                               help="researcher only: replace an accepted card or pass the fix limit")
     pending_parser = sub.add_parser("pending")
     pending_parser.add_argument("--vault", required=True)
     run_parser = sub.add_parser("run")
@@ -1158,7 +1271,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_parser.add_argument("--model")
     run_parser.add_argument("--reasoning")
     run_parser.add_argument("--timeout", type=float)
-    run_parser.add_argument("--max-attempts", type=int, default=3)
+    run_parser.add_argument("--max-attempts", type=int, default=FIX_LIMIT)
     run_pending_parser = sub.add_parser("run-pending")
     run_pending_parser.add_argument("--vault", required=True)
     run_pending_parser.add_argument("--limit", type=int)
@@ -1166,7 +1279,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     run_pending_parser.add_argument("--model")
     run_pending_parser.add_argument("--reasoning")
     run_pending_parser.add_argument("--timeout", type=float)
-    run_pending_parser.add_argument("--max-attempts", type=int, default=3)
+    run_pending_parser.add_argument("--max-attempts", type=int, default=FIX_LIMIT)
+    for sub_parser in (pending_parser, run_pending_parser):
+        sub_parser.add_argument("--paper", help="only the new nodes this paper brings into the vault")
     show_parser = sub.add_parser("show")
     show_parser.add_argument("--vault", required=True)
     show_parser.add_argument("--name", required=True)
@@ -1177,15 +1292,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             value = task(con, args.vault, args.name, args.include_sentence_id)
         elif args.command == "submit":
             value = submit(con, args.vault, args.name, _read_reply(args.reply), args.analyst,
-                           args.include_sentence_id)
+                           args.include_sentence_id, args.redo)
         elif args.command == "pending":
-            value = pending(con, args.vault)
+            value = pending(con, args.vault, args.paper)
         elif args.command == "run":
             value = run(con, args.vault, args.name, args.provider, args.model, args.reasoning,
                         args.max_attempts, args.timeout)
         elif args.command == "run-pending":
             value = run_pending(con, args.vault, args.limit, args.provider, args.model, args.reasoning,
-                                args.max_attempts, args.timeout)
+                                args.max_attempts, args.timeout, args.paper)
         else:
             show(args.vault, args.name)
             return 0

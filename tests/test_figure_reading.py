@@ -145,6 +145,17 @@ class FigureReadingTests(unittest.TestCase):
         good["summary"]["text"] = "Control is 3.2 (n = 8), as Tuj-1 in Figure 1."  # 3.2 from the caption, 8 from a panel, the rest are labels
         self.assertTrue(figure_reading.submit("paper", "paper:F1", good, "sonnet")["ok"])
 
+    def test_summary_number_printed_in_a_significance_mark_is_a_panel_value(self):  # FG-05, same rule as conform
+        self.add_paper("paper")
+        marked = self.reply()
+        marked["panels"][0]["significance_marks"] = [{"between": ["A", "B"], "mark": "P=0.031", "legend_meaning": None}]
+        marked["summary"]["text"] = "Group B differs (P=0.031)."
+        self.assertTrue(figure_reading.submit("paper", "paper:F1", marked, "sonnet")["ok"])
+        marked["panels"][0]["significance_marks"] = "P=0.031"  # not a list: its digits are not panel values
+        marked["summary"]["text"] = "Group B differs in 3 panels."
+        with self.assertRaisesRegex(ValueError, "Invented number in summary"):
+            figure_reading.submit("paper", "paper:F1", marked, "sonnet", redo=True)
+
     def test_unknown_sentence_id_is_rejected(self):
         self.add_paper("paper")
         with self.assertRaisesRegex(ValueError, "Unknown sentence ID"):

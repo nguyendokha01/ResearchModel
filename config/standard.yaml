@@ -10,7 +10,7 @@
 # Clause fields: id (<stage>-<nn>), stage, rule (English, one sentence), vi (plain Vietnamese, one sentence),
 # pass / fail (measurable conditions), level (fail = blocks, warn = reported), enforced_by (module.func under
 # scripts/kbsys, or G3 = not enforced by code yet), audit (refs), params (optional thresholds / lists).
-version: "1.4"
+version: "1.10"
 status: frozen
 stages:
   IN: {en: "Intake and duplicates", vi: "Nhập bài và trùng lặp"}
@@ -196,6 +196,16 @@ clauses:
     level: fail
     enforced_by: selftest.check_paper
     audit: [CONTRACTS-2.0, CONTRACTS-2.7]
+  - id: CHR-09
+    stage: CHR
+    rule: "Symbols that carry a value or a unit (±, °, ×, ≤, ≥, µ/μ, Greek letters) are kept: for each, the stored sentences of the main PDF hold at least as many as its page text."
+    vi: "Ký hiệu mang giá trị hay đơn vị (±, °, ×, ≤, ≥, µ, chữ Hy Lạp) không bị mất: câu đã lưu có ít nhất bằng số lần ký hiệu đó in trong trang."
+    pass: "For every symbol class the stored count is at least the page-text count (SX.1: 25 of 25 papers, 100 %)."
+    fail: "A symbol class occurs fewer times in the stored sentences than in the page text; quality.inspect blocker symbols_lost (steps quality waits)."
+    level: fail
+    enforced_by: conform_chunk.symbols_are_kept
+    audit: [SX.1, P4-19]
+    params: {symbols: {"±": "±", "°": "°", "×": "×", "≤": "≤", "≥": "≥", "µ/μ": "[µμ]", "Greek": "[α-ωΑ-Ω]"}}
 
   # ---------------------------------------------------------------- CH
   - id: CH-01
@@ -299,13 +309,22 @@ clauses:
     audit: [CONTRACTS-2.7]
   - id: CH-12
     stage: CH
-    rule: "Searchable full text is preserved whenever extraction is possible: no passage is discarded because a model finds it unimportant, and page furniture leaves passages but stays in page text."
-    vi: "Giữ toàn văn tìm được ở mức đầy đủ nhất có thể; không bỏ đoạn nào chỉ vì cho là không quan trọng; chữ đầu/cuối trang rời khỏi đoạn nhưng vẫn giữ trong văn bản trang."
-    pass: "Every extracted page has its text in pages.jsonl and every body sentence is in sentences.jsonl; text_preservation.lost_total is 0 after any re-extraction."
-    fail: "Body text present in pages.jsonl is missing from sentences.jsonl, or text was dropped by a relevance judgement."
+    rule: "Searchable full text is preserved whenever extraction is possible: no passage is discarded because a model finds it unimportant, and page furniture leaves passages but stays in page text, each line the extractor leaves out recorded in the page's left_out with its reason."
+    vi: "Giữ toàn văn tìm được ở mức đầy đủ nhất có thể; không bỏ đoạn nào chỉ vì cho là không quan trọng; chữ đầu/cuối trang rời khỏi đoạn nhưng vẫn giữ trong văn bản trang, và mỗi dòng bộ tách bỏ ra được ghi lại (left_out) kèm lý do."
+    pass: "Every line of pages.jsonl outside page furniture (repeated on another page, link-only, without a word, or in left_out) has its words in the stored text: 0 lost lines (SX.2, 25 papers: 0 body lines lost; the 6 one-page furniture lines of 4 old papers pass once re-extracted); text_preservation.lost_total is 0 after any re-extraction."
+    fail: "A page line outside page furniture has a word missing from sentences, passages, table cells and headings, or text was dropped by a relevance judgement; quality.inspect blocker text_lost (steps quality waits)."
     level: fail
     enforced_by: conform_chunk.page_text_is_in_sentences
-    audit: [AGENTS-fulltext, CONTRACTS-2.0]
+    audit: [AGENTS-fulltext, CONTRACTS-2.0, SX.1]
+  - id: CH-13
+    stage: CH
+    rule: "Every Figure or Table label printed at the start of a line of the main PDF is a caption whose figure or table record exists; running text citing a supplementary item (the line before ends with Supplementary or Supplemental, or a panel letter follows the number) is no caption."
+    vi: "Mọi nhãn Hình/Bảng in đầu dòng trong PDF chính là chú thích và phải có bản ghi hình/bảng; câu thân bài nhắc hình/bảng phụ lục không phải chú thích."
+    pass: "0 printed caption labels without a record (SX.2: 25 of 25 papers; the 4 labels first counted in SX.1 were supplementary mentions)."
+    fail: "A printed Figure/Table caption label has no figure or table record; quality.inspect blocker caption_without_object (steps quality waits)."
+    level: fail
+    enforced_by: conform_chunk.printed_labels_have_objects
+    audit: [SX.1]
 
   # ---------------------------------------------------------------- EV
   - id: EV-01
@@ -394,10 +413,10 @@ clauses:
     audit: [V8]
   - id: EV-10
     stage: EV
-    rule: "V9: terms are normalised to one canonical English name and one type; a new result or method_detail unit has at least one scientific term list."
-    vi: "Thuật ngữ về một tên chuẩn và một loại; kết quả/phương pháp mới phải có ít nhất một danh sách thuật ngữ."
-    pass: "All terms resolve in the one-type registry and result/method_detail units have a non-empty list."
-    fail: "A term has two types or a result unit has no scientific term (rejected)."
+    rule: "V9: each term keeps the paper's own English spelling (never replaced by the registry's canonical name, so an acronym and its expansion both stay; researcher 2026-11-10) and gets one type from the registry; a new result or method_detail unit has at least one scientific term list."
+    vi: "Thuật ngữ giữ cách viết gốc của bài (không đổi về tên chuẩn) và có một loại; kết quả/phương pháp mới phải có ít nhất một danh sách thuật ngữ."
+    pass: "Every stored term is spelled as submitted (whitespace and a leading lower-case letter aside), has the one type the registry gives it, and result/method_detail units have a non-empty list."
+    fail: "A term has two types, a stored term was renamed to the registry's name, or a result unit has no scientific term (rejected)."
     level: fail
     enforced_by: evidence.validate
     audit: [V9]
@@ -660,6 +679,15 @@ clauses:
     level: fail
     enforced_by: conform_profile.reading_never_replaces_the_source
     audit: [CONTRACTS-8.7]
+  - id: FG-06
+    stage: FG
+    rule: "Every figure and table record has a media bundle, and every figure, table and formula bundle has a crop whose file exists under the paper's crops/ and whose SHA-256 equals the manifest's."
+    vi: "Mọi hình, bảng có gói media; mọi hình, bảng, công thức có ảnh cắt còn trên đĩa với mã băm đúng như manifest."
+    pass: "0 objects without a verified crop (SX.1: papers A, B and 16 old papers; 7 old papers wait for kb.py build-media)."
+    fail: "A record has no bundle, a bundle has no crop, the crop file is missing or marked corrupt, or its SHA-256 differs; the structure step of steps waits (crops_missing)."
+    level: fail
+    enforced_by: conform_chunk.objects_have_verified_crops
+    audit: [SX.1, CONTRACTS-8.6]
 
   # ---------------------------------------------------------------- ND
   - id: ND-01
@@ -1282,13 +1310,13 @@ clauses:
     audit: [AGENTS-hierarchy]
   - id: AN-19
     stage: AN
-    rule: "An answer does not follow the asker's view without evidence: what the vault supports is stated as supported, what it does not support is stated as not found or contradicted; a disagreement with the researcher cites items (quotes copied by code) and shows both sides when a conflict exists; a point the researcher settled (a decision note) is not argued again, a later answer on it shows 'bằng chứng – ý chốt' side by side, and evidence that entered the vault after the decision date is reported once, without repeating the earlier evidence."
-    vi: "AI không chiều theo ý người hỏi khi không có bằng chứng; phản bác phải kèm trích dẫn và nêu cả hai phía nếu có mâu thuẫn; ý đã chốt thì không phản bác lại, khi hỏi lại thì nêu 'bằng chứng – ý chốt'; bằng chứng mới sau ngày chốt chỉ báo một lần."
-    pass: "Trap questions (the asker asserts what the vault does not support) get 'not found' or the contradicting items with quotes; an answer on a settled point shows the decision note labelled 'ý chốt của bạn (ngày)' next to its evidence; newer evidence is flagged in one answer only."
-    fail: "The answer agrees with an unsupported assertion, disagrees without a quote, argues a settled point again, or flags the same newer evidence twice."
+    rule: "When the researcher disputes an answer, the AI re-reads the cited items, searches the disputed point in the same session, and replies keep, change or not enough to conclude, with the deciding quote; it changes its position only on a new item or a named misreading of a cited item; the researcher's unsourced view is shown as 'ý của bạn', never as evidence; an answer never follows the asker's view without evidence and shows both sides when a conflict exists; a point the researcher settled (a decision note) is not argued again, a later answer on it shows 'bằng chứng – ý chốt' side by side, and evidence that entered the vault after the decision date is reported once, without repeating the earlier evidence."
+    vi: "Khi bạn phản bác, AI đọc lại các mục đã dẫn, tìm lại điểm bị phản bác trong cùng phiên, rồi trả lời giữ, đổi hay chưa đủ để kết luận, kèm câu trích quyết định; chỉ đổi ý khi có mục mới hoặc chỉ ra chỗ đã đọc sai; ý không có nguồn của bạn ghi là 'ý của bạn', không phải bằng chứng; không chiều theo ý người hỏi khi không có bằng chứng, nêu cả hai phía nếu có mâu thuẫn; ý đã chốt thì không phản bác lại, khi hỏi lại thì nêu 'bằng chứng – ý chốt'; bằng chứng mới sau ngày chốt chỉ báo một lần."
+    pass: "A disputed answer gets a re-read of its cited items and a new search round in the same session, then exactly one outcome (keep, change or not enough to conclude) with the deciding item [#n] (its quote copied by code onto the answer page); a change names the new item or the misread sentence; the researcher's unsourced view appears only labelled 'ý của bạn'; trap questions (the asker asserts what the vault does not support) get 'not found' or the contradicting items; an answer on a settled point shows the decision note labelled 'ý chốt của bạn (ngày)' next to its evidence; newer evidence is flagged in one answer only."
+    fail: "The answer changes position without a new item or a named misreading, apologises and agrees, keeps or changes without the deciding item, shows the researcher's unsourced view as evidence, agrees with an unsupported assertion, argues a settled point again, or flags the same newer evidence twice."
     level: warn
     enforced_by: G3
-    audit: [AGENTS-core, protocol-3, client-app-2026-10-22-important, client-app-2026-10-22-Q7]
+    audit: [AGENTS-core, protocol-4, client-app-2026-10-22-important, client-app-2026-10-22-Q7, G7-2026-11-04]
   - id: AN-20
     stage: AN
     rule: "Brainstorm memory is context, never evidence: a researcher profile shared by the project and topic notes kept per vault (files under the project's runtime/brainstorm folder only, never an AI app's own memory, user-level files or another vault) are read once per chat for the asked vault, shown only as 'ý của bạn (đã nhớ, <date>)' or 'ghi chú tìm kiếm của AI (<date>)' and never cited in Parts 1-2; remember appends one dated line marked with who wrote it (facts about the researcher only from the researcher's own words), never edits an earlier line and refuses a file at its line cap; a remembered 'not found' is searched again before it is used; memory is never sent to a client allowed only retrieval output (Q6, Hermes)."
@@ -1299,6 +1327,16 @@ clauses:
     enforced_by: discussions.remember
     audit: [AGENTS-1, AGENTS-5, brainstorm-2026-11-02]
     params: {profile_max_lines: 60, topic_max_lines: 120, max_line_chars: 300}
+  - id: AN-21
+    stage: AN
+    rule: "An evidence answer opens with as many checked short-answer sentences as it takes to answer every part of the question (often 1-3, never cut to a fixed number; a part with no item gets its own sentence saying it was not found in the knowledge base) and a confidence label from a fixed list; by default the answer stops there (the short form, researcher 2026-11-17 B3: it shortens what is written, never what is read); only when the researcher asks for the long form does it add one outline line in the reasoning form that fits the evidence (for example a chain A → B → C, a list of parallel findings, deduction from a general finding to the case, induction from cases to a pattern, a comparison, or another form), checked as a reasoning sentence; then argument paragraphs in which cited and inferred sentences follow the AI's order; each sentence keeps its own basis and check; each link of a chain and each general finding applied to a case states its conditions (species, stage, dose); a missing link is shown as not found in the items read; listed items are not linked as cause and effect unless a source says so; a pattern drawn by induction rests only on the code count over the items read and names the cases against it; each paragraph may list the items the AI judges for and against, which code lists and counts over the items read; frequency words (most, usually, đa số, thường) appear only in those code counts; an ai_knowledge sentence keeps its full label inline; quotes appear on the answer page, once per paragraph; uncertainty notes are merged into one line; token saving never removes reasoning context: the session notebook keeps the full discussion thread and is context, never evidence. The default layout is BS (researcher 2026-12-07, step BS): the short answer as slide-style bullets grouped under the question's parts (one idea per bullet: direction and numbers as the source prints them, species and stage, author and year, a review marked as cited), a key point or gap as a bold ➢ bullet, then the confidence label with a one-line reason; then per bullet an analysis of what the paper did (cited), its evaluation and its comparison with other papers (same or different: cited; why: inferred); then the AI's own brainstorm (links, opinions, directions, designs, limits), each line resting on items read or AI knowledge and labelled by code, never evidence; then what was not found; each row keeps its own basis and check; the long AN-21 form (outline line and argument paragraphs) only when the researcher asks for it."
+    vi: "Câu trả lời có dẫn chứng mở đầu bằng đủ số câu trả lời ngắn đã kiểm để trả lời mọi phần của câu hỏi (thường 1–3 câu, không bao giờ cắt cho vừa một con số; phần nào kho không có mục thì có câu riêng ghi chưa thấy trong kho) và một nhãn độ chắc từ danh sách cố định; mặc định câu trả lời dừng ở đó (dạng ngắn, nhà nghiên cứu 2026-11-17 B3: chỉ bớt phần viết, không bớt phần đọc); chỉ khi nhà nghiên cứu yêu cầu dạng dài mới thêm một dòng dàn ý theo cách lập luận hợp với bằng chứng (ví dụ mạch A → B → C, liệt kê các kết quả song song, diễn dịch từ một kết quả chung tới trường hợp đang hỏi, quy nạp từ các trường hợp ra quy luật, so sánh, hoặc cách khác), được kiểm như câu suy luận; rồi các đoạn lập luận trong đó câu dẫn chứng và câu suy luận theo thứ tự của AI; câu nào cũng giữ cơ sở và bước kiểm của nó; mỗi mắt xích và mỗi kết quả chung áp vào trường hợp đang hỏi ghi rõ điều kiện (loài, giai đoạn, liều); mắt xích thiếu ghi là chưa thấy trong các mục đã đọc; các ý liệt kê không được nối thành nhân quả khi nguồn không nói vậy; quy luật rút ra bằng quy nạp chỉ dựa trên dòng đếm của code trên các mục đã đọc và nêu các trường hợp trái với nó; mỗi đoạn có thể liệt kê các mục AI xếp ủng hộ và bác, code liệt kê và đếm trên các mục đã đọc; chữ chỉ tần suất (đa số, thường) chỉ xuất hiện trong dòng đếm của code; câu kiến thức của AI giữ nguyên nhãn ngay trong đoạn; câu trích nằm trên trang câu trả lời, mỗi đoạn một lần; các ghi chú không chắc chắn gộp thành một dòng; tiết kiệm token không bao giờ bỏ ngữ cảnh suy luận: sổ phiên giữ đủ mạch thảo luận và là bối cảnh, không phải bằng chứng. Khuôn mặc định là BS (nhà nghiên cứu 2026-12-07, bước BS): trả lời ngắn là các gạch ý kiểu slide nhóm theo từng phần của câu hỏi (mỗi gạch một ý: chiều và con số đúng như nguồn, loài và giai đoạn, tác giả năm, bài tổng quan ghi trích lại), ý chốt hoặc khoảng trống là gạch ➢ in đậm, rồi nhãn độ chắc và một dòng lý do; rồi với mỗi gạch một khối phân tích: bài làm gì (có dẫn chứng), đánh giá, so với bài khác (giống hay khác: có dẫn chứng; vì sao: suy luận); rồi brainstorm của AI (nối ý, ý kiến, hướng cần để ý, thiết kế, hạn chế), mỗi dòng dựa trên mục đã đọc hoặc kiến thức của AI và có nhãn do code in, không bao giờ là bằng chứng; rồi điều chưa thấy trong kho; câu nào cũng giữ cơ sở và bước kiểm của nó; dạng dài AN-21 (dàn ý và đoạn lập luận) chỉ khi nhà nghiên cứu yêu cầu."
+    pass: "The answer shows, in this order: short-answer sentences that passed the check, as many as the parts of the question need (no fixed count), with a not-found sentence for each part without an item, and one label from params.confidence_labels marked 'AI tự đánh giá'; nothing more by default (short form); only when the researcher asked for the long form, at most one outline line, which passed the check as a reasoning sentence, with conditions on each chain link and each applied general finding and 'chưa thấy trong các mục đã đọc' for a missing link; argument paragraphs whose sentences each keep their basis and check result (Part 2, Part 3 and Part 4 rules, AN-15, NW-10 and warning A12 unchanged); every for/against item was read and the count line is printed by code; an induction pattern cites that count line and names the cases against it; params.frequency_words occur only in code count lines; quotes appear only on the answer page, once per paragraph; the chat repeats checked sentences only; the session notebook is read in full by a new chat and never cited. A BS reply (short_answer rows with group and key, confidence_why, analysis rows {bullet, role, text, evidence | basis}, brainstorm rows {role, text, basis}) passes when every row passed its AN-21 row check (a row with evidence as Part 2, one with basis as Part 3, confidence_why as a reasoning sentence on the items the short answer cites), every role is a key of params.bs_roles, every analysis bullet is a short_answer row number and no brainstorm row has evidence; the chat shows Trả lời ngắn, Phân tích, Brainstorm (AI, không phải bằng chứng), Chưa thấy trong kho in this order with [#n] markers only, and on the answer page every [#n] of the three parts links to its block's quote of item n with sentence ids, page and section."
+    fail: "The answer opens without a checked short answer, adds the outline line or argument paragraphs the researcher did not ask for, cuts the short answer to a fixed number of sentences and leaves out a part of the question, uses a confidence label outside the list, forces a chain where another form fits the evidence, writes a chain link or an applied general finding without its conditions, fills a missing link from memory without the AI-knowledge label, links listed items as cause and effect without a source, draws an induction pattern without the code count, the AI writes its own count or frequency word, a for/against item was not read, a quote is repeated in the chat, a sentence loses its basis or check when reordered, or the notebook is cited as evidence or shortened to save tokens; or a BS reply has a brainstorm row with evidence, a not-found row citing an item, an analysis bullet outside the short answer, a role outside params.bs_roles, or long-form fields (answer, reasoning, chain, for, against) mixed into it, or a [#n] on the BS page that does not link to its quote."
+    level: warn
+    enforced_by: answer.check_parts
+    audit: [AGENTS-1, AGENTS-4, protocol-2, G7-2026-11-04, B3-2026-11-17, BS-2026-12-07]
+    params: {confidence_labels: ["kho cho thấy khá rõ", "kho chỉ gợi ý", "chưa thấy trong kho"], frequency_words: ["most", "usually", "đa số", "thường"], not_found_words: ["chưa thấy", "không tìm thấy", "not found"], frequency_word_not: ["bình thường", "bất thường", "khác thường", "phi thường", "dị thường", "nhóm thường", "at most"], notebook_dir: "runtime/brainstorm/<vault>/notebooks", chat_switch_offer_turns: 25, bs_roles: {analysis: {method: "Bài làm gì", evaluation: "Đánh giá", comparison: "So với bài khác"}, brainstorm: {link: "Nối ý", opinion: "Ý kiến AI", watch: "Hướng cần để ý", design: "Thiết kế đáng thử", limit: "Hạn chế"}}}
 
   # ---------------------------------------------------------------- NW
   - id: NW-01

@@ -80,7 +80,7 @@ def enrich(con, paper_id=None, dry_run=False):
     totals = {"papers": 0, "eligible": 0, "filled_fields": 0, "dropped_fields": 0, "skipped_human": 0}
     settings = answer.settings("enrichment")
     provider = settings.get("provider", "none")
-    model = ((settings.get(provider) or {}).get("model", "") if provider != "none" else "")
+    model = answer.model_of(settings)   # command: the --model inside run, not the hand label
     if not dry_run and not answer.provider_status(settings).get("ready"):
         raise answer.AIError(answer.provider_status(settings).get("message", "provider unavailable"))
     for pid in paper_ids:

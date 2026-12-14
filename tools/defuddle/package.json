@@ -1,0 +1,8 @@
+{
+  "name": "demo3-defuddle",
+  "private": true,
+  "description": "Pinned Defuddle CLI for tools/web_read.py (researcher approval 2026-11-09). Reinstall: npm ci --ignore-scripts --prefix tools/defuddle",
+  "dependencies": {
+    "defuddle": "0.19.6"
+  }
+}

@@ -20,7 +20,7 @@ from . import config
 
 CODE = ["scripts", "tests", "docs", "config", "tools", ".claude/skills"]
 ROOT_FILES = ("*.bat", "*.md", "requirements.txt", ".gitignore", ".gitattributes", ".editorconfig")
-NEVER = re.compile(r"(^|/)(\.git|\.venv|__pycache__|\.scratch_[^/]*|backups|concept_history|removed|cache|logs)(/|$)"
+NEVER = re.compile(r"(^|/)(\.git|\.venv|__pycache__|node_modules|\.scratch_[^/]*|backups|concept_history|removed|cache|logs)(/|$)"
                    r"|(^|/)config/secrets\.ya?ml|\.pyc$|\.bak-\d+"
                    r"|^docs/(demo3/|rag_benchmark/|source_requirements/|status/|plan/|STATUS\.md$|REQUIREMENTS\.md$|PLAN\.md$|DECISIONS\.md$|AUDIT_[^/]*$)|^\.claude/skills/(codex-job|lead-board)/", re.I)
 MODELS = ["knowledge_store/indexes/mesh.sqlite", "knowledge_store/embeddings/model"]
@@ -85,17 +85,20 @@ def build(out=None, with_models=True, with_library=False):
 # ---------------------------------------------------------------- clean GitHub release (W7)
 # Never published on top of NEVER: development rules and hooks, progress/requirements, the researcher's library.
 # The release root has exactly two .bat files; KEEP = scripts (minus the dev scripts below), config, tools/research_workspace.py,
-# README, HUONG_DAN, AGENTS (trimmed), docs ARCHITECTURE/CONTRACTS/AGENT_TOOLS/AI_ANALYSIS_GUIDE/STANDARD*, tests, requirements.
-RELEASE_NEVER = re.compile(r"^\.claude/|^CLAUDE\.md$"
+# README, HUONG_DAN, AGENTS (trimmed), docs ARCHITECTURE/CONTRACTS/AGENT_TOOLS/AI_ANALYSIS_GUIDE/STANDARD*, tests, requirements,
+# and the four user-facing skills below (researcher 2026-11-09); the rest of .claude/ (hooks, settings, dev skills) never ships.
+RELEASE_SKILLS = ("brainstorm", "obsidian-markdown", "obsidian-bases", "json-canvas")
+RELEASE_NEVER = re.compile(r"^\.claude/(?!skills/(?:" + "|".join(RELEASE_SKILLS) + r")/)|^CLAUDE\.md$"
                            r"|^(?!1 - |2 - )[^/]*\.bat$"  # root .bat files other than the two the receiver needs
                            r"|^(scripts/(ui|accept_requirements|benchmark_research)"
                            r"|tools/(run|verify|accept_revision)"
-                           r"|tests/(test_accept_requirements|test_research_benchmark|test_review_gate|test_accept_revision))\.py$", re.I)
+                           r"|tests/(test_accept_requirements|test_research_benchmark|test_review_gate|test_accept_revision"
+                           r"|test_np2_breaks|test_np2_round2|test_sx2))\.py$", re.I)  # last three: regressions on the researcher's own papers
 RELEASE_TAIL = """## Where to read more
 
 | Need | Read |
 |---|---|
-| A rule, by clause id | `config/standard.yaml`, `scripts/kb.py standard` |
+| A rule, by clause id | `config/standard.yaml` (`grep -n "id: <clause>"`); `scripts/kb.py standard` checks it |
 | Formats, IDs, commands | `docs/CONTRACTS.md`, `docs/AGENT_TOOLS.md` |
 | How an AI analyses a paper | `docs/AI_ANALYSIS_GUIDE.md` |
 | Design and full research policy | `docs/ARCHITECTURE.md` |

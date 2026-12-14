@@ -152,7 +152,7 @@ class StructuredRevisionTests(unittest.TestCase):
         self.assertEqual(result['answers']['who']['sentence_ids'], [])
         self.assertEqual(result['answers']['who']['searched_sentence_ids'], [sid])
         reply['answers']['who']['sentence_ids'] = ['P:S9999']
-        self.assertFalse(structure.submit_profile(self.con, self.pid, reply, 'test')['ok'])
+        self.assertFalse(structure.submit_profile(self.con, self.pid, reply, 'test', redo=True)['ok'])
 
     def test_absent_sections_require_explicit_source_absence_reason(self):
         self.rows = [s for s in self.rows if s['section'] not in ('introduction', 'methods')]
@@ -181,16 +181,16 @@ class StructuredRevisionTests(unittest.TestCase):
         task = structure.prepare_protocol(self.pid)
         other = self.protocol_reply(task)  # unlisted kind (pilot: supplier) is kept as 'other', value still sourced
         other['protocols'][0]['details'] = [{'field': 'supplier', 'value': '5 MG', 'sentence_ids': [task['sentences'][0]['sentence_id']]}]
-        detail = structure.submit_protocol(self.con, self.pid, other, 'test')['protocols'][0]['details'][0]
+        detail = structure.submit_protocol(self.con, self.pid, other, 'test', redo=True)['protocols'][0]['details'][0]
         self.assertEqual((detail['field'], detail['label']), ('other', 'supplier'))
         other['protocols'][0]['details'][0]['value'] = 'not in source'
         with self.assertRaisesRegex(ValueError, 'not present'):
-            structure.submit_protocol(self.con, self.pid, other, 'test')
+            structure.submit_protocol(self.con, self.pid, other, 'test', redo=True)
         task = structure.prepare_protocol(self.pid)
         bad = self.protocol_reply(task)
         bad['protocols'][0]['sentence_ids'].reverse()
         with self.assertRaisesRegex(ValueError, 'order'):
-            structure.submit_protocol(self.con, self.pid, bad, 'test')
+            structure.submit_protocol(self.con, self.pid, bad, 'test', redo=True)
         for text in ('15 mg', '-5 mg', '0.5 mg', '5 mg/kg'):
             self.assertFalse(structure._fragment('5 mg', text))
 
@@ -237,7 +237,7 @@ class StructuredRevisionTests(unittest.TestCase):
     def test_accepted_chunk_tamper_and_final_publication_interruption(self):
         task = structure.prepare_structured(self.pid, 'wh')
         path = structure._task_path(self.pid, task['task_id'])
-        with patch.object(structure, 'submit_profile', side_effect=RuntimeError('interrupted publication')):
+        with patch.object(structure, '_submit_profile', side_effect=RuntimeError('interrupted publication')):
             with self.assertRaisesRegex(RuntimeError, 'interrupted'):
                 structure.submit_structured(self.con, self.pid, task['task_id'], task['chunk']['chunk_id'], self.wh_reply(task))
         resumed = structure.prepare_structured(self.pid, 'wh')
@@ -319,6 +319,22 @@ class StructuredRevisionTests(unittest.TestCase):
             self.assertEqual(result['calls'], 0)
             evidence_run.assert_not_called()
         self.assertEqual(db.read_json(self.folder / 'analysis_state.json'), {'status': 'done'})
+
+    def test_runner_makes_no_paid_call_for_a_chunk_past_the_fix_limit(self):
+        """Review 3e9b289: failed structured_submit replies (MCP) count for the runner too; it paid for replies the
+        submit then refused (fix_limit). Now it asks the stop first."""
+        self.configured()
+        task = structure.prepare_structured(self.pid, 'wh')
+        bad = self.wh_reply(task)
+        bad['answers']['what']['text'] += ' [900]'
+        for _ in range(int((config.load().get('analysis') or {}).get('max_attempts', 2))):
+            self.assertFalse(structure.submit_structured(self.con, self.pid, task['task_id'], task['chunk']['chunk_id'], bad)['ok'])
+        with patch('kbsys.answer.provider_status', return_value={'ready': True}), \
+                patch.object(analysis_runner, '_call', return_value=json.dumps(self.wh_reply(task))) as call:
+            result = analysis_runner.run_structured(self.con, self.pid, kind='wh', allow_ai=True)
+        call.assert_not_called()
+        self.assertEqual((result['status'], result['calls']), ('refused', 0))
+        self.assertIn('fix_limit', result['message'])
 
     def test_structured_runner_honours_configured_attempts_and_repeats_validator_message(self):
         self.configured()
@@ -447,23 +463,23 @@ class StructuredRevisionTests(unittest.TestCase):
         self.assertEqual(structure._citation_items(self.rows[0], {12: {'year': 2018}}), [{'num': 12, 'year': 2018}])
         self.assertEqual(structure._citation_items(self.rows[0], {}), [{'num': 12, 'year': None}])
         task = structure.prepare_structured(self.pid, 'wh')
-        result = structure.submit_structured(self.con, self.pid, task['task_id'], task['chunk']['chunk_id'], self.wh_reply(task))
+        result = structure.submit_structured(self.con, self.pid, task['task_id'], task['chunk']['chunk_id'], self.wh_reply(task), redo=True)
         self.assertTrue(result['ok'])
         self.assertTrue(structure.completion(self.pid)['wh']['ready'])
         self.assertEqual(db.read_json(self.folder / 'section_profile.json')['answers']['what']['quotes'][0]['text'], self.rows[0]['text'])
         task = structure.prepare(self.pid)
         bad = self.wh_reply(task)
         bad['answers']['what']['text'] += ' [900]'
-        self.assertFalse(structure.submit_profile(self.con, self.pid, bad, 'test')['ok'])
+        self.assertFalse(structure.submit_profile(self.con, self.pid, bad, 'test', redo=True)['ok'])
         task = structure.prepare(self.pid)
         bad = self.wh_reply(task)
         bad['answers']['what']['text'] += ' [1]'  # a bracket number the source does not carry is no item and no real reference
-        self.assertEqual(structure.submit_profile(self.con, self.pid, bad, 'test')['errors'][0]['code'], 'struck:A1')
+        self.assertEqual(structure.submit_profile(self.con, self.pid, bad, 'test', redo=True)['errors'][0]['code'], 'struck:A1')
         # Cited secondary context must not become an unattributed primary result.
         task = structure.prepare(self.pid)
         reply = self.wh_reply(task)
         reply['answers']['what']['text'] = 'Reactive oxygen species may affect the test model.'
-        result = structure.submit_profile(self.con, self.pid, reply, 'test')
+        result = structure.submit_profile(self.con, self.pid, reply, 'test', redo=True)
         self.assertFalse(result['ok'])
         self.assertIn('A4', result['errors'][0]['code'])
         # Unresolved author-year markers likewise retain secondary-source attribution.
@@ -472,7 +488,7 @@ class StructuredRevisionTests(unittest.TestCase):
         task = structure.prepare(self.pid)
         reply = self.wh_reply(task)
         reply['answers']['what']['text'] = 'Reactive oxygen species may affect the test model.'
-        self.assertFalse(structure.submit_profile(self.con, self.pid, reply, 'test')['ok'])
+        self.assertFalse(structure.submit_profile(self.con, self.pid, reply, 'test', redo=True)['ok'])
 
 
 if __name__ == '__main__':

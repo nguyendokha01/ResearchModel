@@ -334,7 +334,8 @@ def only_lf(store, root=None):
         if "\r" in text and path.split("/")[1] not in HUMAN_FOLDERS:
             yield f"note {path} has a carriage return"
     root = Path(root or config.ROOT)
-    repo = files(root, False) + [p for d in REPO_DIRS if (root / d).is_dir() for p in files(root / d, True)]
+    repo = files(root, False) + [p for d in REPO_DIRS if (root / d).is_dir() for p in files(root / d, True)
+                                 if not config.not_project(p.relative_to(root))]
     for p in repo:
         if has_cr(p):
             yield f"{p.relative_to(root).as_posix()} has a carriage return"

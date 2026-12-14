@@ -28,6 +28,18 @@ def label_of(text):
     return kind, bool(m.group(1) or m.group(3)), int(m.group(4))
 
 
+_PLOS_LABEL = re.compile(r"^S\d{1,3}\s+(?i:fig(?:ure)?|table|file|text)\b")  # PLoS supporting information: "S1 Fig.", "S2 Table."
+_LABEL_END = re.compile(r"\s*[A-Za-z]?\s*[.:]")
+
+
+def is_legend_line(text):
+    """CH-05: the text starts with an item label that ends like a legend ("Fig 3.", "S1 Fig.", "Table 2:"), so it is a
+    caption itself. 'Figure 1 shows ...' is running text."""
+    text = text or ""
+    m = LABEL.match(text) or _PLOS_LABEL.match(text)
+    return bool(m and _LABEL_END.match(text, m.end()))
+
+
 def object_id(paper_id, kind, supplementary, number):
     return f"{paper_id}:{'T' if kind == 'table' else 'F'}{'S' if supplementary else ''}{number}"
 
@@ -96,7 +108,10 @@ def _figure_rect(page, caption, captions_on_page):
     drawn = [r for r in _graphics(page)
              if r.y1 > page.rect.y0 + MARGIN_BAND and r.y0 < page.rect.y1 - MARGIN_BAND]
     graphics = [r for r in drawn if _overlap_x(r, cap) > 0]
+    # another caption of the page bounds the box too: its own figure and legend are not this figure's parts
     body = [r for r in _body_blocks(page, captions_on_page) if _overlap_x(r, cap) > 0]
+    body += [r for r in (pymupdf.Rect(c["bbox"]) for c in captions_on_page if c["bbox"] != caption["bbox"])
+             if _overlap_x(r, cap) > 0]
     above_limit = max([r.y1 for r in body if r.y1 <= cap.y0 + 2] or [page.rect.y0])
     above = [r for r in graphics if r.y1 <= cap.y0 + 5 and r.y0 >= above_limit - 5]
     if above:
@@ -128,6 +143,28 @@ def _is_data_row(cells):
     """A table row with values: at least two filled cells and a digit after the first cell."""
     filled = [c for c in cells if c]
     return len(filled) >= 2 and any(re.search(r"\d", c) for c in cells[1:] if c)
+
+
+def is_continuation_row(row):
+    """CH-06, one predicate for the builder and the checker: an empty first cell with few filled cells is the wrapped
+    line of the row above ('' | 'Reverse: 5-...-3' | '' | ''). An empty first cell with most cells filled (4 or more and
+    over half: a merged first column) starts a new record. ponytail: a rowspan record of 4 or fewer columns is
+    indistinguishable and is joined."""
+    filled = sum(1 for c in row if str(c).strip())
+    return bool(row) and not str(row[0]).strip() and filled > 0 and not (filled >= 4 and filled * 2 > len(row))
+
+
+def join_split_rows(rows):
+    """Joins every continuation row into the row above, cell by cell (non-empty cells appended with a space; values are
+    never filled downwards). A continuation row with no row above stays."""
+    out = []
+    for row in rows:
+        if out and is_continuation_row(row):
+            above = out[-1] + [""] * (len(row) - len(out[-1]))
+            out[-1] = [f"{a} {c}".strip() if str(c).strip() else a for a, c in zip(above, row + [""] * (len(above) - len(row)))]
+        else:
+            out.append(list(row))
+    return out
 
 
 def _sideways(page, rect):
@@ -448,6 +485,7 @@ def build(paper_id, doc, captions, source, crop_dir):
                 others = [o for o in by_page[c["page"]] if o is not c]
                 header, rows, rect, footnotes = _from_words(page, cap_rect, others)
                 method = "word_positions" if rows else "text_fallback"
+            rows = join_split_rows(rows)  # CH-06: no record split over two rows, whichever method read them
             crop = None
             if rect is not None and _crop(page, rect | cap_rect, crop_dir / crop_name):
                 crop = f"crops/{crop_name}"

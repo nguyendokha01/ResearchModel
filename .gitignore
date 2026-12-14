@@ -1,6 +1,7 @@
 # Python environment (created on first run by "1 - Mo trang chinh.bat")
 .venv/
 __pycache__/
+node_modules/
 *.pyc
 
 # Original sources: large binary files, never tracked by git.

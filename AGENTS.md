@@ -30,7 +30,7 @@ Accuracy and traceability are more important than producing an answer.
    GitHub; sends papers to an AI provider not yet allowed; changes rules 1-5 and 9, what counts as evidence or the
    review-queue groups; settles a major app-logic error (two approved rules cannot both hold, risk of data loss).
 7. All analysis rules live only in `config/standard.yaml` (`docs/STANDARD*.md` are generated from it). Read the clause
-   you need (`scripts/kb.py standard`); never copy a rule into code, prompts or docs.
+   you need (`grep -n "id: <clause>" config/standard.yaml`); never copy a rule into code, prompts or docs.
 8. Canonical knowledge is English and original evidence is never changed. Explanations to the researcher are in
    Vietnamese (unless asked otherwise), plain words, short sentences.
 9. Also kept from the full policy (`docs/ARCHITECTURE.md` §10): keep searchable full text and never drop a passage as
@@ -47,7 +47,7 @@ The full research policy (duplicates, classification, gaps, vault, search, stora
 
 | Need | Read |
 |---|---|
-| A rule, by clause id | `config/standard.yaml`, `scripts/kb.py standard` |
+| A rule, by clause id | `config/standard.yaml` (`grep -n "id: <clause>"`); `scripts/kb.py standard` checks it |
 | Formats, IDs, commands | `docs/CONTRACTS.md`, `docs/AGENT_TOOLS.md` |
 | How an AI analyses a paper | `docs/AI_ANALYSIS_GUIDE.md` |
 | Design and full research policy | `docs/ARCHITECTURE.md` |

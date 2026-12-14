@@ -4,12 +4,15 @@ Data checks read one paper at a time. CH-01, CH-08, CH-10 and CH-11 are probes o
 CH-09 re-uses selftest. Not implemented: none (the refusal of a re-extraction with lost_total > 0 in CH-11 is G3 work,
 the probe only judges the measuring function).
 Heuristics (documented where used): CH-02 tails/heads, CH-04 cuts, CH-05 glued captions, CH-06 split rows, CH-07 body in
-references and "whole body in one section", CH-12 page furniture.
+references and "whole body in one section", CH-12 page furniture, CH-13 supplementary mentions.
+The no-loss checks of step SX (CH-12 text, CH-13 printed figure/table labels, CHR-09 symbols, FG-06 crops) are here too:
+`quality.inspect` and the structure step of `steps` run them as the gate of every new paper.
 """
 import collections
+import hashlib
 import re
 
-from . import db, extract, references, renumber, selftest, sentences, tier1
+from . import db, extract, media, objects, references, renumber, selftest, sentences, standard, tier1
 from .conform import check
 
 BODY_SECTIONS = {"introduction", "methods", "results", "results_discussion", "discussion", "main_text"}  # conclusion apart: see CH-07
@@ -61,7 +64,7 @@ def _link_problem(rows, i, by_id, headings):
     # between head and target may sit captions, table rows/text and sidebar blocks; a complete body sentence that itself
     # reads as the rest of the head is the true next part, so a link past it is wrong
     skipped = next((r for r in rows[i + 1:j] if _body(r) and sentences.TERMINAL.search(str(r.get("text") or "").strip())
-                    and not sentences.table_text_suspect(r)
+                    and not sentences.table_text_suspect(r) and not sentences._layout_interruption(r)  # small print: the linker's own rule
                     and sentences._starts_like_continuation(r.get("text"), row.get("text"))), None)
     if skipped:
         return f"skips body text {skipped.get('sentence_id')}"
@@ -201,7 +204,7 @@ def tables_apart_from_running_text(paper):
             yield f"{row['sentence_id']}: table text is not flagged in_table"
     captions = [r for r in paper.sentences if r.get("kind") == "caption" and not sentences._is_fragment(r)]
     for row in paper.sentences:
-        if _body(row):
+        if _body(row) and not objects.is_legend_line(row["text"]):  # a legend line ("S1 Fig. ...") is a caption itself
             for cap in captions:
                 if cap["text"] in row["text"] and cap["text"] != row["text"]:
                     yield f"{row['sentence_id']}: contains the caption sentence {cap['sentence_id']}"
@@ -221,11 +224,7 @@ def tables_have_header_and_flag(paper):
         if not any(str(c).strip() for c in t.get("header") or []):
             yield f"{name}: quality ok but the header is empty"
         for n, row in enumerate(t.get("rows") or []):
-            filled = sum(1 for c in row if str(c).strip())
-            # an empty first cell under a merged (rowspan) first column starts a new record whose other cells are
-            # mostly filled: 4 or more cells and over half of them. Fewer is a wrapped line of the row above.
-            # ponytail: a rowspan record of a table of 4 or fewer columns (3 other cells) is indistinguishable and stays flagged.
-            if row and not str(row[0]).strip() and filled and not (filled >= 4 and filled * 2 > len(row)):
+            if objects.is_continuation_row(row):  # one predicate with the table builder, which joins such rows
                 yield f"{name}: row {n} has an empty first cell and few filled cells (a record split over two rows)"
 
 
@@ -358,11 +357,14 @@ def _without_broken_words(lines):
 def page_text_is_in_sentences(paper):
     """Each line of pages.jsonl must have its words in the stored text: renumber.text_preservation looks them up in
     passages, sentences, headings and table cells, ignoring case, hyphenation and punctuation. Page furniture is left
-    out first: a line that repeats on another page (digits ignored), a link-only line and a line without any word (letters
-    only count, so a price or a digit ruler is not text); printed section headings
+    out first: a line that repeats on another page (digits ignored), a link-only line, a line without any word (letters
+    only count, so a price or a digit ruler is not text) and a line the extractor recorded in the page's `left_out`
+    (margin furniture, a link-only block, a heading with no text under it); printed section headings
     are found through sections.json; words broken at a line end are not compared."""
     pages = [(page.get("page"), [ln.strip() for ln in str(page.get("text") or "").splitlines() if ln.strip()])
              for page in paper.pages]
+    left = {page.get("page"): " ".join(renumber._compact(i.get("text")) for i in page.get("left_out") or [])
+            for page in paper.pages}
     key = lambda line: re.sub(r"\d+", "#", line.casefold())
     seen = collections.defaultdict(set)
     for number, lines in pages:
@@ -371,7 +373,80 @@ def page_text_is_in_sentences(paper):
     sections = _sections(paper)
     for number, lines in pages:
         kept = [ln for ln in lines if len(seen[key(ln)]) == 1 and not extract.is_link_only(ln)
-                and re.search(r"[^\W\d_]{2,}", ln)]  # a line without a word (a price, a digit ruler, a page number) has no text to keep
+                and re.search(r"[^\W\d_]{2,}", ln)  # a line without a word (a price, a digit ruler, a page number) has no text to keep
+                and renumber._compact(ln) not in left[number]]
         old = [_row(n, ln) for n, ln in enumerate(_without_broken_words(kept)) if ln]
         for item in renumber.text_preservation(old, paper.sentences, paper.passages, paper.tables, sections)["lost"]:
             yield f"page {number}: no sentence has the words {item['missing_words'][:3]}"
+
+
+# ---------------------------------------------------------------- SX.3 no-loss: CH-13 labels, CHR-09 symbols, FG-06 crops
+
+_PRINTED_LABEL = re.compile(r"(?i)(?:fig\.?|figure|table)\s*(S?)(\d+)")
+_PANEL = re.compile(r"[A-Za-z](?![A-Za-z])")  # "Fig. 7f)", "Figure S6A)": a panel cited in running text
+_SUPPLEMENT_BEFORE = re.compile(r"(?i)supplementa(?:ry|l)\W*$")
+
+
+def _numbers(rows):
+    """{("" or "S", n)} of the labels of figure or table records ("Figure 2", "Table S1")."""
+    return {(m.group(1).upper(), int(m.group(2))) for r in rows if (m := re.search(r"(S?)(\d+)", str(r.get("label") or "")))}
+
+
+@check("CH-13", "paper")
+def printed_labels_have_objects(paper):
+    """A "Fig./Figure/Table n" label that starts a line of the page text of the main PDF is a caption, and its figure or table
+    record must exist. Running text citing a supplementary item is no caption: the line before ends with "Supplementary" or
+    "Supplemental" ("…shown in Supplementary | Table 1."), or a panel letter follows the number ("Fig. 7f)", "Figure S6A)")."""
+    have = {"fig": _numbers(paper.figures), "tab": _numbers(paper.tables)}
+    for page in paper.pages:
+        lines = [ln.strip() for ln in str(page.get("text") or "").splitlines()]
+        for before, line in zip([""] + lines, lines):
+            m = _PRINTED_LABEL.match(line)
+            if not m or _PANEL.match(line, m.end()) or _SUPPLEMENT_BEFORE.search(before):
+                continue
+            kind = "tab" if line[:1] in "Tt" else "fig"
+            if (m.group(1).upper(), int(m.group(2))) not in have[kind]:
+                yield f"page {page.get('page')}: printed label {line[:40]!r} has no {'table' if kind == 'tab' else 'figure'} record"
+
+
+@check("CHR-09", "paper")
+def symbols_are_kept(paper):
+    """For each symbol class of the clause params (±, °, ×, ≤, ≥, µ/μ, Greek letters) the stored sentences of the main PDF
+    hold at least as many as its page text (supplement sentences cannot make up for them): fewer means a symbol was lost
+    or changed on the way."""
+    printed = " ".join(str(page.get("text") or "") for page in paper.pages)
+    stored = " ".join(str(r.get("text") or "") for r in paper.sentences if r.get("source", "main") == "main")
+    for name, rx in standard.param("CHR-09", "symbols").items():
+        want, got = len(re.findall(rx, printed)), len(re.findall(rx, stored))
+        if got < want:
+            yield f"{name}: {want} in the page text, {got} in the stored sentences"
+
+
+@check("FG-06", "paper")
+def objects_have_verified_crops(paper):
+    """Every figure and table record has a bundle in media_manifest.json, and every figure, table and formula bundle has a
+    crop file under the paper's crops/, not marked corrupt, whose SHA-256 equals the manifest's (`manifest=` given in tests)."""
+    manifest = getattr(paper, "manifest", None)
+    if manifest is None and paper.folder:
+        manifest = db.read_json(paper.folder / "media_manifest.json", None)
+    records = [r.get("figure_id") for r in paper.figures] + [r.get("table_id") for r in paper.tables]
+    if not manifest:
+        if records:
+            yield "no media_manifest.json: run `kb.py build-media`"
+        return
+    bundles = {b.get("object_id"): b for b in manifest.get("bundles") or []}
+    for oid in records:
+        if oid not in bundles:
+            yield f"{oid}: no media bundle"
+    for oid, bundle in bundles.items():
+        if bundle.get("kind") not in ("figure", "table", "formula"):
+            continue
+        crop = bundle.get("crop") or {}
+        try:
+            path = media.crop_path(paper.folder, crop.get("path")) if crop.get("path") and paper.folder else None
+        except ValueError:
+            path = None
+        if path is None or not path.is_file() or crop.get("status") == "corrupt":  # media: an unreadable image
+            yield f"{oid}: no crop file ({crop.get('status') or crop.get('path')})"
+        elif hashlib.sha256(path.read_bytes()).hexdigest() != crop.get("sha256"):
+            yield f"{oid}: crop SHA-256 differs from the manifest"
