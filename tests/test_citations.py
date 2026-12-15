@@ -32,7 +32,23 @@ class CitationHelperTests(unittest.TestCase):
         text = "### a2020_x_1234:F3 — Figure\nCâu nhắc tới hình: S0064 sentence\n- source_mention (a2020_x_1234:E0077)\n"
         self.assertEqual(presentation.machine_ids(text), ["a2020_x_1234:F3", "S0064", "a2020_x_1234:E0077"])
         self.assertEqual(presentation.machine_ids("sucrose (Sigma, Cat. No. S1888) and PDB:3LZ1"), [])  # catalogue numbers
+        self.assertEqual(presentation.machine_ids("toy hormone Q (Q2; Sigma E1234), mock factor Z (Sigma-Aldrich, E5678)"), [])
         self.assertEqual(presentation.machine_ids("---\nid: a2020_x_1234:E0001\n---\n# Title\n"), [])  # front matter
+
+    def test_cite_ids_labels_only_the_matched_id(self):  # a catalogue number next to a real ID stays as it is
+        pid = META["paper_id"]
+        with presentation.collect_source_ids() as ids:
+            out = presentation.cite_ids("Embryos in S0012 (Sigma E1234) were brighter.", META, {f"{pid}:S0012": {"page": 4}})
+        self.assertEqual(out, "Embryos in Smith 2026, p. 4 (Sigma E1234) were brighter.")
+        self.assertEqual(ids, {f"{pid}:S0012": "Smith 2026, p. 4"})
+
+    def test_warning_shown_accepts_only_the_id_or_its_citation(self):  # FG-03
+        from kbsys import conform_profile
+        warning = "LABEL: S0012 reports 3 bands; see a2020_x_1234:F3"
+        for shown in (warning, "LABEL: p. 9 reports 3 bands; see Smith 2026, p. 2",
+                      "LABEL: Smith 2026 reports 3 bands; see pp. 2, 3"):
+            self.assertTrue(conform_profile.warning_shown(warning, f"x\n> [!warning] {shown}\n"), shown)
+        self.assertFalse(conform_profile.warning_shown(warning, "> [!warning] LABEL: the control reports 3 bands; see p. 2"))
 
     def test_object_titles_have_no_internal_ids(self):
         caption = "Figure S3. Heat map of differentially expressed genes. (A) Control. (B) Treated."

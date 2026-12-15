@@ -58,6 +58,9 @@ class MachineIdInCardTextTests(unittest.TestCase):
         with patch.object(concept_notes, "_ref_cite", return_value="[[Doe 2026|Doe 2026, p. 4]]"):
             self.assertEqual(concept_notes._cite_bare_ids("Drug (Cat. No. S1888) and S1888.", [ref]),
                              "Drug (Cat. No. S1888) and [[Doe 2026|Doe 2026, p. 4]].")
+            near = {"paper_id": "doe2026_x", "sentence_id": "doe2026_x:S0127"}  # a real id inside the catalogue number's window
+            self.assertEqual(concept_notes._cite_bare_ids("Doe S0127 (Sigma S1888).", [ref, near]),
+                             "Doe [[Doe 2026|Doe 2026, p. 4]] (Sigma S1888).")
         profile = {"card": {"statements": [{"field": "definition", "text": "Compaction (S0127) is a process of embryos."},
                                            {"field": "definition", "text": "Compaction is a process of embryos."}]}}
         self.assertEqual(concept_notes._source_summary({"name": "Compaction"}, [], profile), "Compaction is a process of embryos.")

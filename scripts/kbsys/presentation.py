@@ -266,6 +266,11 @@ def cite_label(meta, pages=None, ids=(), paper_id=None, page_only=False):
     return (page or full) if page_only else full
 
 
+# The shapes cite_label returns: "Smith 2026", "Smith 2026, p. 4", "p. 4", "pp. 4, 5" (author words end at the year)
+_PAGES_LABEL = r"pp?\. \w+(?:, \w+)*"
+CITE_LABEL = rf"(?:[^\s,;()\[\]|]+(?: [^\s,;()\[\]|]+)*? (?:\d{{4}}|n\.d\.)(?:, {_PAGES_LABEL})?|{_PAGES_LABEL})"
+
+
 def cite(meta, pages=None, ids=(), paper_id=None, link=True):
     """``[[Paper note|Smith 2026, p. 4]]`` (plain label without ``link`` or without a note); registers ``ids``."""
     label = cite_label(meta, pages, ids, paper_id)
@@ -299,12 +304,27 @@ def machine_ids(text):
         lines.append(line)
     body, found = "\n".join(lines), []
     for match in MACHINE_ID.finditer(body):
-        # a bare S1888 right after "Cat. No." / "#" is a reagent catalogue number in copied source text, not an ID
-        if ":" not in match.group(0) and re.search(r"(?:\bno\.?|\bcat\.?|catalog(?:ue)?|\bref\.?|#)\s*$",
+        # a bare S1888 right after "Cat. No." / "#" / "Sigma" is a reagent catalogue number in copied source text, not an ID
+        if ":" not in match.group(0) and re.search(r"(?:\bno\.?|\bcat\.?|catalog(?:ue)?|\bref\.?|#|\b(?:sigma|aldrich),?)\s*$",
                                                    body[max(0, match.start() - 14):match.start()], re.I):
             continue
         found.append(match.group(0))
     return found
+
+
+def cite_ids(text, meta, sentences=None, page_only=False):
+    """VN-03: this paper's IDs quoted in stored AI or check text (figure reading, mismatch warning, validator flag)
+    show as their citation (``Smith 2026, p. 4``) and are registered for the Source IDs callout; the stored text is
+    unchanged. ``sentences`` maps sentence ID -> row (for the page). A catalogue number and another paper's ID stay."""
+    text, pid, sentences = str(text or ""), (meta or {}).get("paper_id"), sentences or {}
+
+    def label(m):
+        sid = m.group(0)
+        if (":" in sid and not sid.startswith(f"{pid}:")) or machine_ids(text[max(0, m.start() - 14):m.end()])[-1:] != [sid]:
+            return sid
+        row = sentences.get(sid) or sentences.get(f"{pid}:{sid}") or {}
+        return cite_label(meta, row.get("page"), [sid], pid, page_only)
+    return MACHINE_ID.sub(label, text)
 
 
 # PDF text carries superscript artefacts: citation markers ("machinery^51,", "cooling^1,5,6"), a caret inside a name

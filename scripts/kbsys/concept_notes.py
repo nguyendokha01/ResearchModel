@@ -591,7 +591,7 @@ def _cite_bare_ids(text, refs):
     # a catalogue number ("Cat. No. S1888") that equals a sentence id stays: machine_ids on the id with its 14 characters of context skips it
     return presentation.MACHINE_ID.sub(
         lambda m: _ref_cite(by_id[m.group(0)][0]) if len(by_id.get(m.group(0), ())) == 1
-        and presentation.machine_ids(text[max(0, m.start() - 14):m.end()]) else m.group(0), text)
+        and presentation.machine_ids(text[max(0, m.start() - 14):m.end()])[-1:] == [m.group(0)] else m.group(0), text)
 
 
 def _render_card_statement(row, profile, refs=None, quote_ids=None):
@@ -1330,9 +1330,10 @@ def _related_figures(record, profile, limit=6):
                         panels = ", ".join(str(p) for p in summary.get("panel_refs") or [])
                         summary = (summary.get("text") or "") + (f" (panel {panels})" if panels else "")
                     if summary:
-                        out.append(presentation.TEXT_IMAGE_READ.format(summary=summary))
+                        out.append(presentation.TEXT_IMAGE_READ.format(summary=presentation.cite_ids(summary, paper, sentences)))
                     flag = figure_reading.warning(reading) if hasattr(figure_reading, "warning") else ""
                     if flag or reading.get("inconsistent") or reading.get("status") == "conflict":
+                        flag = presentation.cite_ids(flag, paper, sentences)
                         out.append("> " + presentation.TEXT_IMAGE_MISMATCH.format(flag=flag or presentation.TEXT_IMAGE_INCONSISTENT))
             out.append("")
             found += 1

@@ -111,6 +111,43 @@ class PresentationTests(unittest.TestCase):
         self.assertEqual(presentation.machine_ids(out),[])
         self.assertIn('EG concentration was measured.',out)
 
+    def test_ai_and_check_text_shows_no_machine_ids(self):
+        """VN-03: IDs quoted in stored AI or check text (figure reading, mismatch warning, validator flag) show as
+        citations in paper and node notes and move to the Source IDs callout; the stored text is unchanged."""
+        folder=db.paper_dir('p')
+        folder.mkdir(parents=True)
+        flag={'code':'V5','message':"hedging 'hedged' but the claim sentence S0002 has no hedge (['S0001'] do)"}
+        unit={**self.unit,'status':'flagged','flags':[flag]}
+        db.write_json(folder/'metadata.json',unit['paper'])
+        db.write_jsonl(folder/'evidence.jsonl',[unit])
+        db.write_jsonl(folder/'sentences.jsonl',[{'sentence_id':'p:S0001','page':3,'text':'EG levels rose (Fig 1).'},
+                                                 {'sentence_id':'p:S0002','page':3,'text':'Figure 1. An exact figure caption.'}])
+        db.write_jsonl(folder/'figures.jsonl',[{'figure_id':'p:F1','label':'Figure 1','source':'main','page':3,
+                                                'caption_sentence_ids':['p:S0002'],'mentioned_in':['p:S0001']}])
+        db.write_jsonl(folder/'tables.jsonl',[])
+        reading={'summary':'Bars of EG; caption S0002 says 8-cell, unit E0001.',
+                 'caption_consistency':[{'status':'inconsistent','note':'the legend differs, as S0001 also states'}]}
+        from kbsys import figure_reading, result_notes
+        stub=type('Reading',(),{'load':staticmethod(lambda pid,oid: reading),'warning':staticmethod(figure_reading.warning)})
+        class Con:
+            def execute(self,*args): return []
+        with presentation.collect_source_ids() as ids, \
+                patch.object(result_notes,'_load_figure_reading',return_value=reading), \
+                patch.object(concept_notes,'figure_reading',stub):
+            paper='\n'.join(notes._render_v2(unit['paper'],{'classification':'CORE','version':2},Con(),concepts.Registry([]),lambda t: True))
+            node='\n'.join(concept_notes._related_figures(self.record,{'vault':'v','papers':[
+                {'paper_id':'p','note_name':'Fixture','results':[{'source_objects':['p:F1']}]}]}))
+        for text in (paper,node):
+            self.assertIn('says 8-cell',text)  # the AI reading is shown
+            self.assertIn('the legend differs',text)  # and its warning
+            self.assertEqual(presentation.machine_ids(text),[])
+        self.assertIn('the claim sentence p. 3 has no hedge',paper)
+        from kbsys import conform_profile
+        self.assertTrue(conform_profile.warning_shown(figure_reading.warning(reading),paper))  # FG-03 still finds it
+        self.assertFalse(conform_profile.warning_shown(figure_reading.warning(reading),paper.replace('the legend differs','x')))
+        self.assertTrue({'p:S0001','p:S0002','p:E0001'}<=set(ids))  # still traceable through the Source IDs callout
+        self.assertIn("S0002", flag['message'])  # stored text untouched
+
     def test_concept_text_tags_do_not_match_substrings(self):
         registry=concepts.Registry([self.record])
         ids={'eg'}

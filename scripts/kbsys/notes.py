@@ -718,7 +718,8 @@ def _render_v2(meta, analysis, con, registry, shown, vault=None):
         out.append(f"> [!info]- Source check details ({len(flagged)})")
         for u in flagged:
             for f in u.get("flags", []):
-                out.append(f"> - **{_short_statement(u)}** {f['code']}: {f['message']}")
+                out.append(f"> - **{_short_statement(u)}** {f['code']}: "
+                           + presentation.cite_ids(f["message"], meta, sentences, page_only=True))
         out.append("")
     return out
 

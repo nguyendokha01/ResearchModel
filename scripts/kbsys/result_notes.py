@@ -579,11 +579,13 @@ def render_figures_and_tables(meta, vault=None):
                 if text:
                     out.extend("> " + line if line else ">" for line in text.splitlines())
         loaded = _load_figure_reading(paper_id, oid)
-        reading = _reading_text(loaded)
+        rows = {row.get("sentence_id"): row for row in (bundle.get("caption") or []) + list(bundle.get("mentions") or [])
+                + list(bundle.get("data") or [])}
+        reading = presentation.cite_ids(_reading_text(loaded), meta, rows, page_only=True)
         if reading and bundle.get("kind") != "table":
             out += ["", "**AI image reading**", reading]
         from . import figure_reading
-        flag = figure_reading.warning(loaded)
+        flag = presentation.cite_ids(figure_reading.warning(loaded), meta, rows, page_only=True)
         if flag:  # researcher 13/10: keep the object, label the mismatch everywhere
             out += ["", f"> [!warning] {flag}"]
         if loc.get("source") == "main":

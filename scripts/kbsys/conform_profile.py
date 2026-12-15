@@ -581,9 +581,20 @@ def inconsistency_is_shown_everywhere(store, warnings=figure_reading.sentence_wa
         for vault in store.vaults:
             notes = [text for path, text in vault.notes if path.startswith("Papers/") and f"paper_id: {paper_id}\n" in text]
             for local, reading in flagged:
-                if notes and not any(figure_reading.warning(reading) in text for text in notes):
+                if notes and not any(warning_shown(figure_reading.warning(reading), text) for text in notes):
                     yield f"{vault.name}/{paper_id}:{local}: the paper note does not show the warning"
             vault._data.pop("notes", None)
+
+
+def warning_shown(warning, text):
+    """The warning on one line of a note, each machine ID in it shown as itself or as a citation label (VN-03,
+    presentation.cite_ids)."""
+    # ponytail: any label shape passes ("p. 9" for an ID on p. 4); exact pages would need the figure's sentence rows
+    from . import presentation
+    parts, ids = presentation.MACHINE_ID.split(warning), presentation.MACHINE_ID.findall(warning)
+    pattern = re.escape(parts[0]) + "".join(f"(?:{re.escape(sid)}|{presentation.CITE_LABEL}){re.escape(part)}"
+                                            for sid, part in zip(ids, parts[1:]))
+    return re.search(pattern, text) is not None
 
 
 def _read_crop(paper, reading):

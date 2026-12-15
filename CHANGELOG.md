@@ -14,9 +14,16 @@ Việc chờ của AI
 Bộ kiểm tra
 - Bộ kiểm đọc đúng hơn ở ba chỗ: cặp số tham khảo in nhỏ phía trên (như ^145,148), câu rào ("did not show significant differences", "implicated,"), chữ chỉ lượng viết thường (như "day-7").
 - Cổng kiểm trích xuất CH-12/CH-13 không còn dừng nhầm bài mới.
+- Phép kiểm FG-03 chỉ nhận đúng câu cảnh báo hình. Một câu khác có cùng chữ không còn qua được.
+
+Ghi chú vault
+- Mã câu và mã đơn vị trong chữ của AI và của bộ kiểm (lời đọc hình, cảnh báo hình lệch chú thích, cờ kiểm nguồn) nay hiện thành trích dẫn dễ đọc, như `Smith 2026, p. 4`. Mã gốc vẫn nằm trong khối Source IDs.
+- Số catalogue hóa chất đứng cạnh một mã câu thật (như `Sigma E1234`) giữ nguyên, không bị đổi nhầm thành trích dẫn.
+- Bạn đã đồng ý dựng lại ghi chú của một vault (2026-12-15). Đã dựng lại xong: không còn ghi chú nào lộ mã máy. Thư mục `Mine/` không đổi.
 
 An toàn
 - Lớp bảo vệ chặn thêm nhiều cách xóa hay đổi tên file trong thư mục cấm.
+- Một test không còn chép nguyên văn câu của một bài trong thư viện.
 
 Quyết định
 - Đã ghi 6 quyết định của bạn (2026-12-15) về các mục còn mở.
@@ -24,7 +31,7 @@ Quyết định
 Còn lại, đã biết
 - Các ngoại lệ (c) của bước HT trong kế hoạch NP: giữ nguyên, có lý do ghi kèm.
 - Các mục (b) để sau bản 3.1.0 (bộ kiểm câu trả lời BS, khóa và bí danh registry).
-- 13 ghi chú vault còn lộ mã máy (mã câu S, mã đơn vị E) ngoài khối Source IDs. Cần dựng lại vault; việc này do bạn quyết.
+- Lần chạy đủ `kb.py conform` còn 17 mục trượt. Mục nào cũng đã ghi lý do và được giữ làm ngoại lệ.
 
 ## 3.0.0 (2026-12-14)
 

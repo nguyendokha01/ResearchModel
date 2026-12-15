@@ -1154,7 +1154,15 @@ A reader never sees an internal ID in a heading or in running text of a generate
   `concept_notes._write_note`; no reader of the old flat keys existed). `tools/accept_revision.py` treats `kb_machine` as managed.
 - `kb.py selftest` (`machine_ids`): any `paper:S/E/F/T…` ID or bare `S0123`/`E0077` in a heading or body of a note under node
   folders, `Papers/`, `Results/`, `Claims/` (outside front matter and the Source IDs callout) is an error;
-  `presentation.machine_ids(text)` ignores a bare ID right after `Cat. No.` / `#` (reagent catalogue numbers in copied source text).
+  `presentation.machine_ids(text)` ignores a bare ID right after `Cat. No.` / `#` / `Sigma` / `Aldrich` (reagent catalogue numbers
+  in copied source text).
+- Stored AI or check text shown in a note (figure reading summary, figure mismatch warning, `Source check details` flag message)
+  goes through `presentation.cite_ids(text, meta, sentences, page_only)`: an ID of that paper becomes its citation label
+  (`Smith 2026, p. 4`; `p. 4` in the paper's own note) and is registered for the Source IDs callout. The stored text is unchanged.
+  Only the matched ID is labelled: a catalogue number (`Sigma E1234`) next to a real ID stays (same rule in
+  `concept_notes._cite_bare_ids`). Conform FG-03 finds the warning in the paper note with `conform_profile.warning_shown`: each
+  ID shows as itself or as a `presentation.CITE_LABEL` shape (`Smith 2026`, `Smith 2026, p. 4`, `p. 4`, `pp. 4, 5`), other
+  text between them must match exactly.
 - Paper results table: `Evidence / page` column = `p. N`; the first cell's link alias pipe is escaped (`\|`) and
   `notes._paper_results_table` splits on unescaped pipes only; `result_notes._markdown_cell` escapes `|` as `\|` (was `/`).
 
