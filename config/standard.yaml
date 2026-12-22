@@ -8,10 +8,18 @@
 # generic_terms.yaml, homonyms.yaml, concept_parents.yaml): this file never copies them.
 #
 # Clause fields: id (<stage>-<nn>), stage, rule (English, one sentence), vi (plain Vietnamese, one sentence),
-# pass / fail (measurable conditions), level (fail = blocks, warn = reported), enforced_by (module.func under
-# scripts/kbsys, or G3 = not enforced by code yet), audit (refs), params (optional thresholds / lists).
-version: "1.10"
+# pass / fail (measurable conditions), level (fail = the check's verdict is certain, warn = the check guesses),
+# severity (v1.11: meaning | form, see `severity` below), enforced_by (module.func under scripts/kbsys, or G3 = not
+# enforced by code yet), audit (refs), params (optional thresholds / lists).
+version: "1.11"
 status: frozen
+severity:  # v1.11 (researcher 2026-12-15): what a failure of a clause counts as; a label follows the clause's main purpose
+  meaning:
+    en: "Meaning or data: a failure can make a sentence, number, citation, hedge, source link or answer point wrong or missing. On a new item (a split or a submit after v1.11) a failure of a fail-level clause blocks; a warn-level clause and an older accepted item get a flag next to the item instead (shown = reported); kb.py conform counts the clause FAIL while any failure is not reported."
+    vi: "Ý nghĩa/dữ liệu: trượt thì một câu, số, trích dẫn, mức rào, liên kết nguồn hay ý trả lời có thể sai hoặc thiếu. Mục mới (tách hay submit sau v1.11) trượt luật mức fail thì bị chặn; luật mức warn và mục cũ đã nhận thì hiện cờ cạnh mục (hiện = đã báo); kb.py conform tính FAIL khi còn lỗi chưa báo."
+  form:
+    en: "Form only: a failure leaves meaning and data intact. It is counted (kb.py conform WARN) and never blocks a split, a submit or the exit code."
+    vi: "Hình thức: trượt mà nghĩa và dữ liệu vẫn nguyên. Chỉ đếm (kb.py conform ghi WARN), không bao giờ chặn tách, submit hay mã thoát."
 stages:
   IN: {en: "Intake and duplicates", vi: "Nhập bài và trùng lặp"}
   CHR: {en: "Characters and encoding", vi: "Ký tự và mã hóa"}
@@ -38,6 +46,7 @@ clauses:
     pass: "Re-ingesting the same paper (any one of the four keys equal) leaves the paper count unchanged and fills only empty source fields."
     fail: "A second paper record exists for a paper whose DOI, PMID, normalised title+year or file hash equals an existing one."
     level: fail
+    severity: meaning
     enforced_by: ingest.find_existing
     audit: [AGENTS-duplicates]
   - id: IN-02
@@ -47,6 +56,7 @@ clauses:
     pass: "paper_vaults lists the same paper_id under each vault and papers has one row for it."
     fail: "The same publication exists under two paper_ids because it is in two vaults."
     level: fail
+    severity: meaning
     enforced_by: ingest._attach_paper_to_vault
     audit: [AGENTS-duplicates]
   - id: IN-03
@@ -56,6 +66,7 @@ clauses:
     pass: "The stored SHA-256 of every source file equals the file on disk (or the file is recorded as archived/unavailable)."
     fail: "A source file hash differs from the recorded one, or a source file was removed without a recorded approval."
     level: fail
+    severity: meaning
     enforced_by: conform_intake.sources_unchanged
     audit: [AGENTS-sources]
   - id: IN-04
@@ -65,6 +76,7 @@ clauses:
     pass: "Ingest, analysis, rebuild and benchmark loops read one paper folder per iteration."
     fail: "A step reads every sentences.jsonl at once, or its peak memory grows with the library size."
     level: warn
+    severity: form
     enforced_by: G3
     audit: [AGENTS-batch]
     params: {machine_ram_gb: 8}
@@ -75,6 +87,7 @@ clauses:
     pass: "Every ID matches its pattern and the sentence seq runs 1..n without gaps."
     fail: "An ID does not match its pattern, is reused, or a seq gap exists."
     level: fail
+    severity: meaning
     enforced_by: selftest.check_paper
     audit: [CONTRACTS-1, I2]
   - id: IN-06
@@ -84,6 +97,7 @@ clauses:
     pass: "metadata.tier1.from is passages_only and the verification request answers 'original unavailable'."
     fail: "A verification against the original is claimed for a paper whose PDF is unreachable."
     level: warn
+    severity: meaning
     enforced_by: conform_intake.passages_only_says_so
     audit: [AGENTS-sources]
   - id: IN-07
@@ -93,6 +107,7 @@ clauses:
     pass: "Every source_files entry has a path or an archived/unavailable status plus a SHA-256."
     fail: "A source entry has neither a reachable path nor a recorded status, or no SHA-256."
     level: warn
+    severity: meaning
     enforced_by: conform_intake.sources_can_be_located
     audit: [AGENTS-storage]
   - id: IN-08
@@ -102,6 +117,7 @@ clauses:
     pass: "ghost_id returns None for a reference with no DOI and no title+year, and the documented ID forms otherwise."
     fail: "A ghost is created from a reference with no DOI and no title+year, or its ID form differs."
     level: fail
+    severity: meaning
     enforced_by: ghosts.ghost_id
     audit: [CONTRACTS-6]
   - id: IN-09
@@ -111,6 +127,7 @@ clauses:
     pass: "The copy's SHA-256 equals the original's, the original is unchanged, and an ambiguous batch match is not attached."
     fail: "A supplement is moved or altered, a mismatching copy is kept, or an ambiguous match is attached."
     level: fail
+    severity: meaning
     enforced_by: tier1.attach_supplement
     audit: [CONTRACTS-2.5]
   - id: IN-10
@@ -120,6 +137,7 @@ clauses:
     pass: "The extra copy is found in the review quarantine folder and the paper count is unchanged."
     fail: "An identical PDF creates a second paper or is deleted."
     level: fail
+    severity: meaning
     enforced_by: ingest._quarantine
     audit: [CONTRACTS-9, AGENTS-duplicates]
 
@@ -131,6 +149,7 @@ clauses:
     pass: "unicodedata.normalize('NFC', s) == s for every stored sentence, note and answer; an NFD answer is judged like its NFC form."
     fail: "A stored text or an answer differs from its NFC form, or an NFD answer passes a check that the NFC form fails."
     level: fail
+    severity: meaning
     enforced_by: conform_intake.all_text_is_nfc
     audit: [N03]
   - id: CHR-02
@@ -140,6 +159,7 @@ clauses:
     pass: "A scan of sentences.jsonl finds 0 such characters."
     fail: "At least one such character is found in a stored sentence."
     level: fail
+    severity: meaning
     enforced_by: quality.inspect
     audit: [P4-14, A-chars]
   - id: CHR-03
@@ -149,6 +169,7 @@ clauses:
     pass: "No stored .md/.json/.jsonl/.yaml/.py file contains a carriage return."
     fail: "A carriage return is found in a generated note or store file."
     level: fail
+    severity: form
     enforced_by: conform_intake.only_lf
     audit: [CONTRACTS-0.6]
   - id: CHR-04
@@ -158,6 +179,7 @@ clauses:
     pass: "A query using one delta or degree form finds sentences that use the other, and the stored text is unchanged."
     fail: "The search misses a sentence because of a delta/degree variant, or the stored text was rewritten (today the code folds only the degree forms, not delta)."
     level: warn
+    severity: meaning
     enforced_by: sentences.fold_search_glyphs
     audit: [A-E, P2-8]
   - id: CHR-05
@@ -167,6 +189,7 @@ clauses:
     pass: "Every sentence whose number depends on a repaired or suspect character is either PDF-verified or carries needs_pdf_check."
     fail: "A suspect number-bearing sentence has neither a PDF check nor the flag, or the code guessed the value."
     level: fail
+    severity: meaning
     enforced_by: G3
     audit: [P4-19, A-chars]
   - id: CHR-06
@@ -176,6 +199,7 @@ clauses:
     pass: "Every repair is in the verified map; unmapped symbol-font codes appear as FS2 warnings."
     fail: "A repair outside the verified map is applied."
     level: fail
+    severity: meaning
     enforced_by: selftest.check_paper
     audit: [CONTRACTS-2.0]
   - id: CHR-07
@@ -185,6 +209,7 @@ clauses:
     pass: "On the fixture set, citation superscripts are read as citations and 10^5, cm^2, SSEA-3^+ are not."
     fail: "A numeric or unit superscript is read as a citation, or a citation superscript is lost."
     level: fail
+    severity: meaning
     enforced_by: sentences.find_citations
     audit: [CONTRACTS-2.0]
   - id: CHR-08
@@ -194,6 +219,7 @@ clauses:
     pass: "Every OCR passage lies on a recorded OCR page with an engine, and low-confidence OCR blocks analysis."
     fail: "An OCR passage has no recorded page or engine, or low-confidence OCR text is analysed."
     level: fail
+    severity: meaning
     enforced_by: selftest.check_paper
     audit: [CONTRACTS-2.0, CONTRACTS-2.7]
   - id: CHR-09
@@ -203,6 +229,7 @@ clauses:
     pass: "For every symbol class the stored count is at least the page-text count (SX.1: 25 of 25 papers, 100 %)."
     fail: "A symbol class occurs fewer times in the stored sentences than in the page text; quality.inspect blocker symbols_lost (steps quality waits)."
     level: fail
+    severity: meaning
     enforced_by: conform_chunk.symbols_are_kept
     audit: [SX.1, P4-19]
     params: {symbols: {"±": "±", "°": "°", "×": "×", "≤": "≤", "≥": "≥", "µ/μ": "[µμ]", "Greek": "[α-ωΑ-Ω]"}}
@@ -215,6 +242,7 @@ clauses:
     pass: "The parser examples of kb.py selftest all pass and the fixture error rate is 0."
     fail: "A split occurs at one of the listed positions."
     level: fail
+    severity: form
     enforced_by: sentences.split_sentences
     audit: [CONTRACTS-2.2]
   - id: CH-02
@@ -224,6 +252,7 @@ clauses:
     pass: "Count of unlinked head or tail fragments = 0 on the fixtures and is reported per paper on the real store."
     fail: "A head fragment (13 known) or tail fragment (22 known; 35 in all) without a correct continues link exists."
     level: fail
+    severity: form
     enforced_by: conform_chunk.no_orphan_fragments
     audit: [A-chunking, P4-15]
   - id: CH-03
@@ -233,6 +262,7 @@ clauses:
     pass: "For every link, the head ends without terminal punctuation and the target continues it; no link target is a table_row or heading."
     fail: "A link joins unrelated sentences (15 known, e.g. a link that skips the true next part) or targets a table cell or heading."
     level: fail
+    severity: meaning
     enforced_by: conform_chunk.continues_links_are_real
     audit: [A-chunking, P4-15]
   - id: CH-04
@@ -242,6 +272,7 @@ clauses:
     pass: "Every passage ends at a sentence boundary or a continues link is stored."
     fail: "A passage ends mid-sentence without a link."
     level: fail
+    severity: form
     enforced_by: conform_chunk.passages_end_at_a_sentence_boundary
     audit: [P4-16]
   - id: CH-05
@@ -251,6 +282,7 @@ clauses:
     pass: "No body sentence contains a caption or cell fragment, and every flattened table is flagged in_table (also 0-row tables)."
     fail: "A table was dumped as one sentence (63 known) or a caption or cell is glued to a body sentence (32 known)."
     level: fail
+    severity: form
     enforced_by: conform_chunk.tables_apart_from_running_text
     audit: [A-chunking, P4-17]
   - id: CH-06
@@ -260,6 +292,7 @@ clauses:
     pass: "Header is non-empty for quality ok tables, and no row is the continuation of another row."
     fail: "A table marked ok has an empty header (9 known), a record split in two (14 known), or a 0-row table is not flagged (13 known)."
     level: fail
+    severity: meaning
     enforced_by: conform_chunk.tables_have_header_and_flag
     audit: [A-tables, P4-17]
   - id: CH-07
@@ -269,6 +302,7 @@ clauses:
     pass: "No body sentence is in references/front_matter, no paper with printed sub-headings has its whole body under introduction, and a body that stays main_text is flagged only when none of its sentences carries a subsection (a review whose sentences carry the printed sub-headings as subsection passes)."
     fail: "Body text sits in references or front_matter, or a paper's whole body is introduction while a sentence carries a subsection, or a paper's whole body is main_text and no sentence carries a subsection."
     level: fail
+    severity: meaning
     enforced_by: conform_chunk.sections_follow_the_text
     audit: [A-sections, P4-18]
   - id: CH-08
@@ -278,6 +312,7 @@ clauses:
     pass: "No body sentence is treated as layout because of its words, length or digits."
     fail: "A body sentence is skipped as layout for such a reason."
     level: fail
+    severity: form
     enforced_by: conform_chunk.probe_layout_signals
     audit: [P4-15]
   - id: CH-09
@@ -287,6 +322,7 @@ clauses:
     pass: "I1 passage slice equals sentence text; I2 seq 1..n; I3 ref_nums exist; I4 no citations in references; author-year count per paper has 0 lost."
     fail: "An invariant breaks, 50 author-year citations are lost (regex backspace), or an affiliation mark is read as a citation (10 known)."
     level: fail
+    severity: meaning
     enforced_by: selftest.check_paper
     audit: [P4-14, A-citations]
   - id: CH-10
@@ -296,6 +332,7 @@ clauses:
     pass: "On the fixtures a hyphenated surname is parsed whole."
     fail: "A hyphenated name is truncated (58 references known)."
     level: warn
+    severity: meaning
     enforced_by: conform_chunk.probe_hyphenated_names
     audit: [P4-14]
   - id: CH-11
@@ -305,6 +342,7 @@ clauses:
     pass: "Dry-run shows text_preservation.lost_total = 0 and a recoverable tier1_history/<uuid> exists after the real run (the code measures lost_total; refusing a run with lost_total > 0 is G3)."
     fail: "A real run starts with lost_total > 0, or the old files cannot be restored."
     level: fail
+    severity: meaning
     enforced_by: renumber.text_preservation
     audit: [CONTRACTS-2.7]
   - id: CH-12
@@ -314,6 +352,7 @@ clauses:
     pass: "Every line of pages.jsonl outside page furniture (repeated on another page, link-only, without a word, or in left_out) has its words in the stored text: 0 lost lines (SX.2, 25 papers: 0 body lines lost; the 6 one-page furniture lines of 4 old papers pass once re-extracted); text_preservation.lost_total is 0 after any re-extraction."
     fail: "A page line outside page furniture has a word missing from sentences, passages, table cells and headings, or text was dropped by a relevance judgement; quality.inspect blocker text_lost (steps quality waits)."
     level: fail
+    severity: meaning
     enforced_by: conform_chunk.page_text_is_in_sentences
     audit: [AGENTS-fulltext, CONTRACTS-2.0, SX.1]
   - id: CH-13
@@ -323,6 +362,7 @@ clauses:
     pass: "0 printed caption labels without a record (SX.2: 25 of 25 papers; the 4 labels first counted in SX.1 were supplementary mentions)."
     fail: "A printed Figure/Table caption label has no figure or table record; quality.inspect blocker caption_without_object (steps quality waits)."
     level: fail
+    severity: meaning
     enforced_by: conform_chunk.printed_labels_have_objects
     audit: [SX.1]
 
@@ -334,6 +374,7 @@ clauses:
     pass: "unit_type is allowed, statement is English (>= 10 chars), IDs exist, and the IDs are in one passage, within 5 body sentences, or all rows of one table."
     fail: "Any of those conditions is broken; the unit is rejected."
     level: fail
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V1]
     params: {max_sentence_ids: 6, max_gap_body_sentences: 5}
@@ -344,6 +385,7 @@ clauses:
     pass: "Each number of statement/values/n/p is found in the cited sentences."
     fail: "A number is absent from the cited sentences (the unit is rejected) or a minus sign was dropped (warning)."
     level: fail
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V2]
   - id: EV-03
@@ -353,6 +395,7 @@ clauses:
     pass: "Each named entity matches the paper text by stem, species synonym, synonym group, MeSH entry term or word by word."
     fail: "An entity is not found in the paper (the unit is flagged)."
     level: warn
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V3]
   - id: EV-04
@@ -362,6 +405,7 @@ clauses:
     pass: "Every result unit cites a results/results_discussion/supplementary sentence of a non-review paper."
     fail: "A result unit is attached to a review paper or to a non-result section."
     level: warn
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V4]
   - id: EV-05
@@ -371,6 +415,7 @@ clauses:
     pass: "A unit citing a hedged sentence has hedging = hedged and no causal or definitive verb that the source lacks."
     fail: "A causal or definitive verb appears over hedged source wording."
     level: warn
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V5, AGENTS-citation]
     params: {lexicon: config/hedge_lexicon.yaml}
@@ -381,6 +426,7 @@ clauses:
     pass: "A unit is hedged only when the main-claim sentence is hedged; p > 0.05 is category non_significance and associated with used as a location is not a hedge."
     fail: "A unit is hedged because of another sentence (61 known, 33 results), e.g. 'could be seen' elsewhere in the unit, or 'associated with' used as a location x19."
     level: fail
+    severity: meaning
     enforced_by: conform_evidence.hedged_only_by_the_main_claim
     audit: [P1-5, A-hedge]
     params: {lexicon: config/hedge_lexicon.yaml}
@@ -391,6 +437,7 @@ clauses:
     pass: "No result cites a sentence with citations; every cited_statement has valid cited_refs and attribution wording."
     fail: "A result cites a citing sentence, or a cited_statement has missing or unrelated refs (rejected) or no attribution wording (flagged)."
     level: fail
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V6]
   - id: EV-08
@@ -400,6 +447,7 @@ clauses:
     pass: "Direction matches the wording after location words are ignored."
     fail: "Direction contradicts the wording (flagged)."
     level: warn
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V7]
   - id: EV-09
@@ -409,6 +457,7 @@ clauses:
     pass: "coverage_missing is empty."
     fail: "A must-cover sentence is neither cited nor skipped with a reason (sent back)."
     level: fail
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V8]
   - id: EV-10
@@ -418,6 +467,7 @@ clauses:
     pass: "Every stored term is spelled as submitted (whitespace and a leading lower-case letter aside), has the one type the registry gives it, and result/method_detail units have a non-empty list."
     fail: "A term has two types, a stored term was renamed to the registry's name, or a result unit has no scientific term (rejected)."
     level: fail
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V9]
   - id: EV-11
@@ -427,6 +477,7 @@ clauses:
     pass: "All required submission fields are present and valid."
     fail: "A required field is missing (nothing is stored)."
     level: fail
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V10, AGENTS-classification]
   - id: EV-12
@@ -436,6 +487,7 @@ clauses:
     pass: "Every result/method_detail cites data sentences."
     fail: "A result cites a caption or title (rejected)."
     level: fail
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V11, B-caption-numbers]
   - id: EV-13
@@ -445,6 +497,7 @@ clauses:
     pass: "figure_only units have empty values/n/p; table units cite table rows."
     fail: "A figure_only unit has numbers, or a table unit has no row (rejected)."
     level: fail
+    severity: meaning
     enforced_by: evidence.validate
     audit: [V12]
   - id: EV-14
@@ -454,6 +507,7 @@ clauses:
     pass: "Units with a current analysis_v13 report have supported or are flagged."
     fail: "A not_supported unit is shown without a flag."
     level: warn
+    severity: meaning
     enforced_by: crosscheck.run
     audit: [V13]
   - id: EV-15
@@ -463,6 +517,7 @@ clauses:
     pass: "recheck leaves no unflagged drifted unit."
     fail: "A drifted unit stays ok, or an ID was rewritten without an exact text match."
     level: fail
+    severity: meaning
     enforced_by: evidence.recheck
     audit: [V14, E1]
   - id: EV-16
@@ -472,18 +527,20 @@ clauses:
     pass: "quote equals the code-rebuilt text and contains no gap marker inside a continues chain."
     fail: "A quote differs from the rebuild (E1) or has a gap marker inside one sentence (65 known)."
     level: fail
+    severity: meaning
     enforced_by: evidence._quote
     audit: [P1-6, A-quote, AGENTS-rule9]
   - id: EV-17
     stage: EV
-    rule: "A result unit states its intervention or agent, outcome measure, direction, species and condition; where the sentence or paper names them, code fills them (filled_by: rule) before AI, and an AI fills only what stays ambiguous."
-    vi: "Mỗi kết quả ghi rõ tác nhân, đại lượng, hướng, loài, điều kiện; chỗ nào đọc được thì code điền trước, AI chỉ điền phần mơ hồ."
+    rule: "A result unit states its intervention or agent, outcome measure, direction, species (the value species_not_applicable for a paper not done on organisms) and condition; where the sentence or paper names them (for a new submission the species also from the paper's Methods), code fills them (filled_by: rule) before AI, and an AI fills only what stays ambiguous."
+    vi: "Mỗi kết quả ghi rõ tác nhân, đại lượng, hướng, loài (bài không làm trên sinh vật ghi \"not applicable\"), điều kiện; chỗ nào đọc được thì code điền trước (bài mới: loài lấy cả từ phần Methods), AI chỉ điền phần mơ hồ."
     pass: "Result units with an empty direction or species are <= the agreed limit and each filled field records filled_by."
     fail: "Direction or species are missing on most results (94% / 100% for one analyst, 84% / 73% for another)."
     level: fail
+    severity: meaning
     enforced_by: conform_evidence.results_state_direction_and_species
     audit: [A-§B-fields]
-    params: {max_empty_direction_share: 0.05, max_empty_species_share: 0.05}
+    params: {max_empty_direction_share: 0.05, max_empty_species_share: 0.05, species_not_applicable: "not applicable"}
   - id: EV-18
     stage: EV
     rule: "One unit holds one finding: a sentence that reports two outcomes is split into two units citing the same sentence, and a bundled direction never compresses mixed results."
@@ -491,6 +548,7 @@ clauses:
     pass: "No unit has one direction for statements that report opposite outcomes."
     fail: "A bundled result carries a single direction (one bundled conclusion, one result without a control group)."
     level: fail
+    severity: meaning
     enforced_by: conform_evidence.one_finding_per_unit
     audit: [B-bundled-result, B-no-control-group]
   - id: EV-19
@@ -500,8 +558,10 @@ clauses:
     pass: "Every content term of the statement occurs in the cited sentences or their registered synonyms."
     fail: "The statement names something the sentences do not (an added mechanism phrase, an added P value)."
     level: fail
+    severity: meaning
     enforced_by: conform_evidence.statement_adds_no_content
     audit: [B-added-content]
+    params: {alias_window: 4}  # the longest alias name (words) looked up in a statement for a registry alias (CT.c)
   - id: EV-20
     stage: EV
     rule: "A unit that rests on a figure whose reading is flagged inconsistent carries that flag."
@@ -509,6 +569,7 @@ clauses:
     pass: "Every unit citing an object with a red figure-reading warning shows the warning."
     fail: "A flagged figure's warning is not passed on to a unit using it (13 known cases)."
     level: fail
+    severity: meaning
     enforced_by: conform_evidence.figure_warnings_reach_units
     audit: [A-figure-flags]
   - id: EV-21
@@ -518,6 +579,7 @@ clauses:
     pass: "Merged IDs resolve through evidence_aliases and no merge crosses a differing field."
     fail: "Two non-identical units are merged or an alias chain cannot be resolved."
     level: fail
+    severity: meaning
     enforced_by: evidence.resolve_unit
     audit: [CONTRACTS-9]
   - id: EV-22
@@ -527,6 +589,7 @@ clauses:
     pass: "evidence, structure, answer all read hedges.py (true today for English); no second hedge list is found in code."
     fail: "A module defines its own hedge list (answer.VI_HEDGE was a second, Vietnamese list before G3)."
     level: warn
+    severity: meaning
     enforced_by: hedges.load
     audit: [PLAN-G3]
     params:
@@ -538,6 +601,7 @@ clauses:
       exceptions:
         - {file: scripts/kbsys/result_notes.py, item: associated_with, reason: "outcome.direction labels (associated, correlated ...) normalised to a relation name, not hedge detection"}
         - {file: scripts/kbsys/vault_layout.py, item: "HYP - ", reason: "the Hypothesis note template (field values and Vietnamese headings), not a hedge vocabulary"}
+        - {file: scripts/kbsys/answer.py, item: proposed, reason: "AN-04 VI_ATTRIBUTION: attribution verbs (authors proposed / suggested / hypothesized), not hedge detection"}
         - {file: scripts/accept_requirements.py, item: look like, reason: "P15 sample words that the lexicon must match; a test input, not a classifier"}
   - id: EV-23
     stage: EV
@@ -546,6 +610,7 @@ clauses:
     pass: "Every statement is English (no Vietnamese letters) and every stored quote equals the source sentence text."
     fail: "A statement contains Vietnamese letters, or a quote is translated or edited."
     level: fail
+    severity: meaning
     enforced_by: evidence.validate
     audit: [AGENTS-language, V1, E1]
 
@@ -557,6 +622,7 @@ clauses:
     pass: "Five keys present; every non-null answer cites Introduction sentences."
     fail: "A key is missing, an answer has no sentence ID, or null has no reason."
     level: fail
+    severity: meaning
     enforced_by: structure.submit_profile
     audit: [WH1]
   - id: SP-02
@@ -566,6 +632,7 @@ clauses:
     pass: "Every such token of the text occurs in the cited sentences (or is a defined acronym matching its expansion)."
     fail: "A token is absent from the cited sentences (rejected)."
     level: fail
+    severity: meaning
     enforced_by: structure.submit_profile
     audit: [G1]
   - id: SP-03
@@ -575,6 +642,7 @@ clauses:
     pass: "A7_setting warnings are 0 and every null carries 'not found in this paper' wording."
     fail: "A setting is dropped or a null is worded as absence from the literature."
     level: warn
+    severity: meaning
     enforced_by: structure.submit_profile
     audit: [A7_setting, AGENTS-gaps]
   - id: SP-04
@@ -584,6 +652,7 @@ clauses:
     pass: "Each name/value is a whole-token fragment of its cited Methods sentences; missing fields are absent."
     fail: "A value is not a whole-token fragment, order changed, or a dose/instrument was guessed."
     level: fail
+    severity: meaning
     enforced_by: structure.submit_protocol
     audit: [CONTRACTS-5]
   - id: SP-05
@@ -593,6 +662,7 @@ clauses:
     pass: "coverage_missing is empty and an absent Methods section has source_absence_reason."
     fail: "A Methods sentence is uncovered without reason, or absence is stated as 'no protocols exist'."
     level: fail
+    severity: meaning
     enforced_by: structure.submit_protocol
     audit: [CONTRACTS-5]
   - id: SP-06
@@ -602,6 +672,7 @@ clauses:
     pass: "reference_only is true, every item has sentence IDs and the source hedge word in certainty."
     fail: "An item lacks IDs, drops a hedge, or the overview is empty."
     level: fail
+    severity: meaning
     enforced_by: structure.submit_overview
     audit: [CONTRACTS-5]
   - id: SP-07
@@ -611,6 +682,7 @@ clauses:
     pass: "A reply with an old source_revision is refused."
     fail: "A stale reply is stored."
     level: fail
+    severity: meaning
     enforced_by: structure.submit_structured
     audit: [CONTRACTS-5]
   - id: SP-08
@@ -620,6 +692,7 @@ clauses:
     pass: "demo3_complete is true only with the three parts current, and scientific_acceptance stays not_assessed."
     fail: "A paper is marked complete with a missing or stale part, or marked scientifically accepted by software."
     level: fail
+    severity: meaning
     enforced_by: structure.completion
     audit: [AGENTS-approval]
   - id: SP-09
@@ -629,6 +702,7 @@ clauses:
     pass: "No chunk exceeds the limits or ends inside a continues chain."
     fail: "A chunk exceeds a limit or cuts a chain."
     level: fail
+    severity: meaning
     enforced_by: structure.prepare_structured
     audit: [CONTRACTS-5]
     params: {max_sentences: 32, max_chars: 12000}
@@ -641,6 +715,7 @@ clauses:
     pass: "Every reading either describes the cropped image or is crop_wrong with a note."
     fail: "A reading describes a different image than the crop."
     level: fail
+    severity: meaning
     enforced_by: figure_reading.submit
     audit: [CONTRACTS-8.7]
   - id: FG-02
@@ -650,6 +725,7 @@ clauses:
     pass: "Each number of a note occurs in the cited sentence or a panel value."
     fail: "A number appears in no source text."
     level: fail
+    severity: meaning
     enforced_by: figure_reading.submit
     audit: [skill-ai-analysis-submit]
   - id: FG-03
@@ -659,6 +735,7 @@ clauses:
     pass: "figure_reading.warning appears in each place and in the unit's flags."
     fail: "A flagged figure is shown without its warning (unit flags missing today)."
     level: fail
+    severity: meaning
     enforced_by: figure_reading.sentence_warnings
     audit: [A-figure-flags, STATUS-14]
   - id: FG-04
@@ -668,6 +745,7 @@ clauses:
     pass: "A changed crop or cited text marks the reading stale."
     fail: "A stale reading is served as current."
     level: warn
+    severity: meaning
     enforced_by: figure_reading.load
     audit: [CONTRACTS-2.7]
   - id: FG-05
@@ -677,6 +755,7 @@ clauses:
     pass: "Caption, sentences and crop are unchanged after a reading is stored, and every number in a reading occurs in source text or a panel value."
     fail: "A reading overwrites a caption, sentence or crop, or carries a number found in no source text."
     level: fail
+    severity: meaning
     enforced_by: conform_profile.reading_never_replaces_the_source
     audit: [CONTRACTS-8.7]
   - id: FG-06
@@ -686,6 +765,7 @@ clauses:
     pass: "0 objects without a verified crop (SX.1: papers A, B and 16 old papers; 7 old papers wait for kb.py build-media)."
     fail: "A record has no bundle, a bundle has no crop, the crop file is missing or marked corrupt, or its SHA-256 differs; the structure step of steps waits (crops_missing)."
     level: fail
+    severity: meaning
     enforced_by: conform_chunk.objects_have_verified_crops
     audit: [SX.1, CONTRACTS-8.6]
 
@@ -697,6 +777,7 @@ clauses:
     pass: "No linked concept has a sense contradicted by the paper; the homonym list blocks the known cases."
     fail: "A node carries a sense that the paper does not use."
     level: fail
+    severity: meaning
     enforced_by: presentation.homonym_blocked
     audit: [A-concepts, B-concepts]
     params: {homonyms: config/homonyms.yaml}
@@ -707,8 +788,13 @@ clauses:
     pass: "abbreviation_pairs merges the pair and the acronym sentences of the defining paper appear in the node."
     fail: "A node lacks the acronym sentences of the paper that defines it."
     level: fail
+    severity: meaning
     enforced_by: concepts.abbreviation_pairs
     audit: [STATUS-13]
+    # paper_aliases (CT.c): the spellings a paper gives a merged pair (SAMe, s-adenosyl methionine) become variants of the node,
+    # and expansions that differ only in word endings (in vitro fertilized / fertilization) count as one. Off until the researcher
+    # approves the `kb.py link-concepts --dry-run` list.
+    params: {paper_aliases: false, word_head_len: 6}
   - id: ND-03
     stage: ND
     rule: "Variants of one concept merge into one node: case, hyphen, spaces between letters and Greek symbol versus name (m6A, m 6A, RT-qPCR, beta-tubulin, Blastocoel and Blastocoele, Lyve-1)."
@@ -716,9 +802,13 @@ clauses:
     pass: "The merge key maps all listed variants to one concept_id."
     fail: "Two nodes exist for one concept."
     level: fail
+    severity: meaning
     enforced_by: concepts.build_registry
     audit: [B-concepts]
-    params: {parents: config/concept_parents.yaml}
+    # fold_variants (CT step 3, researcher 2026-12-15 "Đồng ý cả 5"): a possessive "'s" (Tukey's post-hoc test = Tukey post-hoc test) and the
+    # spellings of chi square (χ², χ2) join their plain form when that form is a registry term too (config/registry_folds.yaml; the merge
+    # key itself is unchanged). Off until the researcher approves the `kb.py link-concepts --dry-run` list.
+    params: {parents: config/concept_parents.yaml, fold_variants: false}
   - id: ND-04
     stage: ND
     rule: "Study words, reagents and phrases never become a species or concept node (Mater from dura mater, Bovine and Fetus from bovine serum, Clinical data)."
@@ -726,9 +816,12 @@ clauses:
     pass: "No node is created from a generic term or from a phrase fragment."
     fail: "A node exists for such a term."
     level: fail
+    severity: meaning
     enforced_by: conform_graph.no_generic_nodes
     audit: [STATUS-14-item3]
-    params: {generic_terms: config/generic_terms.yaml}
+    # drop_reagent_fragments (CT.c): a paper term that is a part of a reagent phrase (generic_terms.yaml reagent_phrases) and that the
+    # library writes only inside such phrases makes no node. On since 3.1.0 (researcher 2026-12-15, option 1; dry run: 0 nodes change).
+    params: {generic_terms: config/generic_terms.yaml, drop_reagent_fragments: true}
   - id: ND-05
     stage: ND
     rule: "A node shows in a vault only with at least one evidence unit or at least three mentions in that vault's papers."
@@ -736,6 +829,7 @@ clauses:
     pass: "Every shown node meets the threshold."
     fail: "A node below the threshold is shown."
     level: warn
+    severity: form
     enforced_by: concept_notes.shown_in_vault
     audit: [STATUS-14]
     params: {min_evidence: 1, min_mentions: 3}
@@ -746,6 +840,7 @@ clauses:
     pass: "Every node note has a non-empty section built from source sentences."
     fail: "A node exists without source sentences or has an empty note."
     level: fail
+    severity: meaning
     enforced_by: conform_graph.no_orphan_or_empty_nodes
     audit: [D-notes, PLAN-RQ3]
   - id: ND-07
@@ -755,6 +850,7 @@ clauses:
     pass: "selftest finds no duplicate concept_id and relink_paper keeps sentence counts and sections."
     fail: "Duplicate concept_id, a link built from references or in_table text, or a relink_paper mismatch (only the duplicate-id check is in selftest today)."
     level: fail
+    severity: meaning
     enforced_by: selftest.check_concepts
     audit: [CONTRACTS-6]
   - id: ND-08
@@ -764,6 +860,7 @@ clauses:
     pass: "EG does not match eg; ITS beats Its only when verbatim."
     fail: "A short or ambiguous alias links sentences wrongly."
     level: fail
+    severity: meaning
     enforced_by: concepts.build_registry
     audit: [CONTRACTS-6]
   - id: ND-09
@@ -773,6 +870,7 @@ clauses:
     pass: "A fresh build changes the type of exactly the nodes whose build type is concept and whose trees map to one type, each marked classified_by ND-09; a second build changes nothing."
     fail: "A node with a mixed tree, a specific type, topic or human_confirmed status changes type, or a qualifying concept node keeps the type concept."
     level: fail
+    severity: meaning
     enforced_by: concepts.mesh_tree_type
     audit: [DECISIONS-2026-10-21, PLAN-d-U2]
     params: {tree_types: {A11: cell_type, B01: species, B03: species, B04: species, D: molecule, E05: method}, ignore: [A11.284], only_from: concept}
@@ -783,6 +881,7 @@ clauses:
     pass: "Every stored row passes node_decisions.validate (kb.py node-decision check); a build after removing a row equals the build before it was added."
     fail: "A machine or AI node decision has no classified_by, is marked human_confirmed, or an AI or add row cites no matching vault body sentence."
     level: fail
+    severity: meaning
     enforced_by: node_decisions.validate
     audit: [DECISIONS-2026-10-20, PLAN-d-U2b]
 
@@ -794,6 +893,7 @@ clauses:
     pass: "100% of knowledge edges have etype, unit_id and sentence_ids."
     fail: "A knowledge edge has no type or no source."
     level: fail
+    severity: meaning
     enforced_by: conform_graph.edges_are_typed_and_sourced
     audit: [D-graph, P3-12]
     params: {etypes: [observed_effect, observed_association, tested_mechanism, hypothesis_only, cited_background, same_measure_comparison, conflicts_with, in_taxon, uses_method, nav]}
@@ -804,6 +904,7 @@ clauses:
     pass: "On the fixtures every proposed pair has equal measure and agent and opposite directions."
     fail: "A pair mixes different measures or agents (10 of 11 live relations, e.g. two different antioxidants compared on ROS)."
     level: fail
+    severity: meaning
     enforced_by: relations.propose
     audit: [S16-10, B-relations]
     params: {outcome_quantity_words: [level, levels, content, amount, concentration, intensity, signal, fluorescence, immunofluorescence, rate, frequency]}
@@ -814,6 +915,7 @@ clauses:
     pass: "A pair is formed per outcome."
     fail: "A bundled unit produces pairs for unrelated outcomes (one bundled conclusion produced 6 wrong relations)."
     level: fail
+    severity: meaning
     enforced_by: conform_graph.bundled_conclusions_are_split
     audit: [B-bundled-result, S16-11]
     params: {non_outcome_words: [enrichment analysis, enrichment analyses, Gene Ontology, GO analysis, GO analyses, GO term, GO terms, GO function, GO enrichment, enrichment-analysis, KEGG, GSEA, baseline characteristic, baseline characteristics], predicate_words: [was, were, is, are, remain, remains, remained]}
@@ -824,6 +926,7 @@ clauses:
     pass: "Title species equal each side's own species."
     fail: "A title shows one species for both sides (H3K9me3 - Mouse for a bovine side)."
     level: fail
+    severity: meaning
     enforced_by: conform_graph.conflict_titles_name_both_species
     audit: [S16-10]
   - id: RL-05
@@ -833,6 +936,7 @@ clauses:
     pass: "A rerun for vault A leaves vault B's relations unchanged; list_conflicts of an unknown vault errors."
     fail: "A cross-vault withdrawal or leak occurs."
     level: fail
+    severity: meaning
     enforced_by: relations.conflict_relations
     audit: [S16-11, N19]
   - id: RL-06
@@ -842,6 +946,7 @@ clauses:
     pass: "Every active conflict appears in its note and in Open conflicts; effect_vs_no_effect rows carry the non-significance caution."
     fail: "An active conflict is missing from the note or worded as proof of no effect."
     level: fail
+    severity: meaning
     enforced_by: result_notes.refresh
     audit: [STATUS-14, AGENTS-citation]
   - id: RL-07
@@ -851,6 +956,7 @@ clauses:
     pass: "Human-status relations are byte-identical after propose."
     fail: "A human-status relation changed."
     level: fail
+    severity: meaning
     enforced_by: relations.propose
     audit: [AGENTS-approval]
   - id: RL-08
@@ -860,6 +966,7 @@ clauses:
     pass: "All gap rows carry the scope note and false 'absent' rows from string-only matching are 0."
     fail: "About 9 of 23 vitrification rows claim absence wrongly, or a gap is accepted without the researcher."
     level: fail
+    severity: meaning
     enforced_by: gaps.generate
     audit: [B-gaps, AGENTS-gaps]
   - id: RL-09
@@ -869,6 +976,7 @@ clauses:
     pass: "Hub nodes and MOC notes are marked and absent from hop expansion."
     fail: "A generic hub (DNA in 15 of 16 papers) takes part in expansion."
     level: warn
+    severity: form
     enforced_by: conform_graph.probe_hubs_do_not_expand
     audit: [D-graph, P3-12]
     params: {hub_share_of_papers: 0.5}
@@ -879,6 +987,7 @@ clauses:
     pass: "Each subject item resolves to an existing node note (the subject_not_stated text only as the sole subject item, when the unit states no subject); each object item resolves to an existing node note; the predicate is one of predicates; each linked node lists the result; a unit without an outcome has no EVD note."
     fail: "A result note has an empty subject or object (also an empty list), a subject or object item that is no node link, a predicate outside the list or mixed for a result without direction, or a linked node that does not link back."
     level: fail
+    severity: form
     enforced_by: conform_graph.result_notes_name_subject_predicate_object
     audit: [D-notes, P3-12]
     params: {predicates: [increases, decreases, no_significant_change, associated_with, mixed, reports], subject_not_stated: "not stated"}
@@ -889,6 +998,7 @@ clauses:
     pass: "Every measure group with 2+ papers has a comparison note listing each paper's result."
     fail: "A shared measure has no comparison note."
     level: warn
+    severity: form
     enforced_by: conform_graph.shared_measures_have_comparison_notes
     audit: [D-graph, P3-12]
 
@@ -900,6 +1010,7 @@ clauses:
     pass: "All statements have sentence IDs and all common fields exist as a statement or not_found_in_vault."
     fail: "A statement has no source, a field is missing, or a quote was typed by the agent."
     level: fail
+    severity: meaning
     enforced_by: node_cards.submit
     audit: [skill-ai-analysis-submit, CONTRACTS-8]
   - id: NC-02
@@ -909,6 +1020,7 @@ clauses:
     pass: "No card statement is definitive over a hedged source or loses its attribution."
     fail: "A hedge is dropped or attribution is wrong."
     level: fail
+    severity: meaning
     enforced_by: node_cards.submit
     audit: [A3, A7]
   - id: NC-03
@@ -918,6 +1030,7 @@ clauses:
     pass: "A fresh card is current; new evidence flips it to current_with_new_evidence; a changed quote makes it stale."
     fail: "A capped card stays current_with_new_evidence forever (fixed in 4a818d7) or a changed quote stays current."
     level: fail
+    severity: meaning
     enforced_by: node_cards._card_currency
     audit: [STATUS-14]
   - id: NC-04
@@ -927,6 +1040,7 @@ clauses:
     pass: "Every shown card has the line and card_check: passed."
     fail: "A card is shown without it or enters the review queue."
     level: warn
+    severity: meaning
     enforced_by: conform_profile.probe_shown_card_says_card_check_passed
     audit: [PLAN-RQ]
   - id: NC-05
@@ -936,6 +1050,7 @@ clauses:
     pass: "Task sentences <= cap and include_sentence_ids are honoured when eligible."
     fail: "A task exceeds the cap or ignores an eligible include."
     level: warn
+    severity: meaning
     enforced_by: node_cards.task
     audit: [D3.74]
     params: {max_sentences: 500}
@@ -948,6 +1063,7 @@ clauses:
     pass: "Mine/ and text outside kb:auto have identical hashes before and after a rebuild."
     fail: "Any Mine/ file or human text hash differs."
     level: fail
+    severity: meaning
     enforced_by: notes.write_paper_note
     audit: [AGENTS-human, CONTRACTS-8.1]
   - id: VN-02
@@ -957,6 +1073,7 @@ clauses:
     pass: "heading_problems returns nothing and no empty heading or placeholder bullet exists."
     fail: "An unapproved or misordered heading, or an empty section, is found."
     level: fail
+    severity: form
     enforced_by: concept_notes.heading_problems
     audit: [STATUS-10, CONTRACTS-8.9, CONTRACTS-8.11]
   - id: VN-03
@@ -966,6 +1083,7 @@ clauses:
     pass: "machine_ids finds 0 in headings and bodies."
     fail: "An ID appears outside the allowed places."
     level: fail
+    severity: form
     enforced_by: presentation.machine_ids
     audit: [N3b]
   - id: VN-04
@@ -975,6 +1093,7 @@ clauses:
     pass: "note_text_problems finds 0."
     fail: "A problem is reported."
     level: fail
+    severity: meaning
     enforced_by: selftest.note_text_problems
     audit: [N3e]
   - id: VN-05
@@ -984,6 +1103,7 @@ clauses:
     pass: "Link edges with status missing = 0."
     fail: "A missing link exists (2399 reported on 17/10)."
     level: fail
+    severity: meaning
     enforced_by: conform_vault.links_resolve
     audit: [PLAN-VN]
   - id: VN-06
@@ -993,6 +1113,7 @@ clauses:
     pass: "Unreferenced attachments = 0."
     fail: "An attachment is not used (24 known)."
     level: fail
+    severity: form
     enforced_by: conform_vault.no_orphan_image
     audit: [STATUS-15]
   - id: VN-07
@@ -1002,6 +1123,7 @@ clauses:
     pass: "All citations use the format, quotes equal sentence text, sizes are under the caps."
     fail: "A citation is malformed, a quote was edited or cut, or a cap is exceeded."
     level: fail
+    severity: meaning
     enforced_by: presentation.cite
     audit: [N3b, CONTRACTS-8.4]
     params: {paper_note_kib: 120, node_note_kib: 60}
@@ -1012,6 +1134,7 @@ clauses:
     pass: "Mixed-language machine phrases = 0 and local dashboard links in body = 0."
     fail: "74% of notes mix languages and 79% carry a 127.0.0.1 link today."
     level: warn
+    severity: form
     enforced_by: conform_vault.one_language_and_no_local_links
     audit: [D-notes]
   - id: VN-09
@@ -1021,6 +1144,7 @@ clauses:
     pass: "graph.json groups follow CONTRACTS 8.5 and navigation edges are filtered."
     fail: "Navigation edges drown knowledge edges."
     level: warn
+    severity: form
     enforced_by: conform_vault.graph_settings
     audit: [D-graph, P3-12]
   - id: VN-10
@@ -1030,6 +1154,7 @@ clauses:
     pass: "Retired notes are found in removed/ and human text survives."
     fail: "A retired note is deleted or human text is lost."
     level: fail
+    severity: meaning
     enforced_by: concept_notes._retire_orphans
     audit: [CONTRACTS-8.1]
 
@@ -1041,6 +1166,7 @@ clauses:
     pass: "Every hit is a stored sentence or unit with a source; the retrieval mode is reported."
     fail: "A hit without a stored source is presented as evidence."
     level: fail
+    severity: meaning
     enforced_by: find.search
     audit: [AGENTS-search]
   - id: RT-02
@@ -1050,6 +1176,7 @@ clauses:
     pass: "An item matching all groups ranks above an item matching fewer groups."
     fail: "A sentence matching one weak group outranks one matching all (a paper matching only one weak group above a paper that states the topic directly)."
     level: fail
+    severity: meaning
     enforced_by: conform_answer.probe_or_ranking
     audit: [S16-05]
   - id: RT-03
@@ -1059,6 +1186,7 @@ clauses:
     pass: "Recall on the variant fixture reaches the target."
     fail: "Recall stays at 0.68."
     level: warn
+    severity: meaning
     enforced_by: conform_answer.probe_word_variants
     audit: [N06]
     params: {variant_recall_target: 0.9}
@@ -1069,15 +1197,17 @@ clauses:
     pass: "Vietnamese queries return an English expansion or the flag."
     fail: "A Vietnamese query returns 0 rows silently."
     level: warn
+    severity: meaning
     enforced_by: find.looks_vietnamese
     audit: [S16-06, P2-9]
   - id: RT-05
     stage: RT
-    rule: "When keyword-group coverage of the best items is below the threshold, the result carries a 'not found in the current vault' flag and states how many groups the best item matched."
-    vi: "Khi độ phủ từ khóa thấp hơn ngưỡng, kết quả phải báo 'không tìm thấy trong vault hiện tại' kèm số nhóm khớp tốt nhất."
-    pass: "A query about something absent (V5, M3 gold questions) returns the flag."
-    fail: "An absent topic returns 12 loose items with no warning."
+    rule: "When the keyword-group coverage of the best item that holds the query's most specific group (the group the fewest items of the result hold) is below the threshold, the result carries a 'not found in the current vault' flag and states that term and how many groups that item matched; a query is one part of a question, and the answer names each part flagged in its not-found part (Part 4)."
+    vi: "Khi độ phủ nhóm từ khóa của mục tốt nhất có chứa nhóm từ khóa hiếm nhất của truy vấn thấp hơn ngưỡng, kết quả phải báo 'không tìm thấy trong vault hiện tại' kèm từ đó và số nhóm mục ấy khớp; mỗi truy vấn là một phần của câu hỏi, và câu trả lời ghi từng phần bị báo vào phần 'chưa thấy trong kho' (Phần 4)."
+    pass: "A query about something absent (V5, M3 gold questions, each of their gold queries) returns the flag, and so does a query whose specific term sits only in items without the other terms; every other gold question keeps at least one part without the flag (measured CT.d 2026-12-15: best part V5 0.5, M3 0.6; the others 0.8 to 1.0)."
+    fail: "An absent topic returns 12 loose items with no warning, or the specific term of the query is found only apart from the rest and the result still says found."
     level: fail
+    severity: meaning
     enforced_by: conform_answer.probe_not_found
     audit: [S16-06, P2-9, N16]
     params: {min_group_coverage: 0.75}
@@ -1088,6 +1218,7 @@ clauses:
     pass: "Hits belong to the requested vault; an unknown vault raises."
     fail: "A hit from another vault appears unrequested."
     level: fail
+    severity: meaning
     enforced_by: find.search
     audit: [AGENTS-search, N14]
   - id: RT-07
@@ -1097,6 +1228,7 @@ clauses:
     pass: "Top items of every query appear in the item list."
     fail: "A rank 1-2 hit of a query is dropped for rank 1-5 hits of another."
     level: fail
+    severity: meaning
     enforced_by: answer.collect
     audit: [S16-05, N05]
   - id: RT-08
@@ -1106,6 +1238,7 @@ clauses:
     pass: "No hit from those sections; repeated paging returns no duplicate or skipped rows."
     fail: "A funding sentence is returned, or paging shifts."
     level: warn
+    severity: meaning
     enforced_by: find.search
     audit: [N07, N14g]
   - id: RT-09
@@ -1115,6 +1248,7 @@ clauses:
     pass: "The answer protocol step 1 is followed and context items exist for the cited sentences."
     fail: "An answer rests on an isolated sentence without a context check."
     level: warn
+    severity: meaning
     enforced_by: find.context
     audit: [AGENTS-search, protocol-1]
   - id: RT-10
@@ -1124,6 +1258,7 @@ clauses:
     pass: "Every hit and every answer item carries paper_id, title, doi or pmid (when the paper has one), section, page, verbatim text and sentence_ids."
     fail: "A hit lacks one of those fields."
     level: fail
+    severity: meaning
     enforced_by: conform_answer.hit_fields
     audit: [AGENTS-citation]
   - id: RT-11
@@ -1133,6 +1268,7 @@ clauses:
     pass: "Every overlap hit and the result carry the label 'lexical overlap'."
     fail: "An overlap result is worded as plagiarism or has no label."
     level: warn
+    severity: meaning
     enforced_by: overlap.find_overlaps
     audit: [CONTRACTS-4.4]
   - id: RT-12
@@ -1142,6 +1278,7 @@ clauses:
     pass: "source_hits is a separate list and each row carries evidence_class own_data or human_note."
     fail: "A non-PDF source row appears among paper hits or in an answer as published evidence."
     level: fail
+    severity: meaning
     enforced_by: find.search
     audit: [CONTRACTS-6]
 
@@ -1153,6 +1290,7 @@ clauses:
     pass: "Each sentence has a valid [#n] or sentence_ids."
     fail: "A sentence has no existing citation (struck)."
     level: fail
+    severity: meaning
     enforced_by: answer.check_sentence
     audit: [A1]
   - id: AN-02
@@ -1162,6 +1300,7 @@ clauses:
     pass: "Each number occurs in a cited item that names the described entity; adding more citations cannot rescue a number."
     fail: "A number is absent, or is borrowed from an item about another entity."
     level: fail
+    severity: meaning
     enforced_by: answer.check_sentence
     audit: [A2, N01, S16-09]
   - id: AN-03
@@ -1171,6 +1310,7 @@ clauses:
     pass: "Causal wording over hedged items is struck in NFC and NFD."
     fail: "A causal sentence passes because of spelling form or a missing verb."
     level: fail
+    severity: meaning
     enforced_by: answer.check_sentence
     audit: [A3, N03]
   - id: AN-04
@@ -1180,6 +1320,7 @@ clauses:
     pass: "Attributed sentences pass; own-hypothesis sentences of the cited authors pass."
     fail: "A correct 'Author Year proposed a hypothesis' sentence is struck (S16-03) or a bare 'theo' passes."
     level: fail
+    severity: meaning
     enforced_by: answer.check_sentence
     audit: [A4, S16-03]
   - id: AN-05
@@ -1189,6 +1330,7 @@ clauses:
     pass: "Review-only support is named."
     fail: "Review-only support is presented as primary evidence."
     level: warn
+    severity: meaning
     enforced_by: answer.check_sentence
     audit: [A5]
   - id: AN-06
@@ -1198,6 +1340,7 @@ clauses:
     pass: "Direction words match."
     fail: "A direction contradicts a cited unit (struck)."
     level: fail
+    severity: meaning
     enforced_by: answer.check_sentence
     audit: [A6]
   - id: AN-07
@@ -1207,6 +1350,7 @@ clauses:
     pass: "A correct statement about a different measure of the same unit is not struck."
     fail: "H4K12ac p<0.05 is struck because H3K9me3 in the same unit was not significant (S16-02, S16-08)."
     level: fail
+    severity: meaning
     enforced_by: answer.check_sentence
     audit: [A7, S16-02, S16-08]
   - id: AN-08
@@ -1216,6 +1360,7 @@ clauses:
     pass: "All basis notes are in note_refs."
     fail: "An unknown note path is accepted (test locks this today)."
     level: fail
+    severity: meaning
     enforced_by: answer.check_reasoning
     audit: [A8, N10]
   - id: AN-09
@@ -1225,6 +1370,7 @@ clauses:
     pass: "No bare verdict opener."
     fail: "A bare verdict opens a sentence (warning)."
     level: warn
+    severity: form
     enforced_by: answer.check_sentence
     audit: [A9]
   - id: AN-10
@@ -1234,6 +1380,7 @@ clauses:
     pass: "An item about another treatment (sip150) cannot support a vitrification sentence; H3K4me2/3 is read as me2 and me3."
     fail: "A sentence about vitrification passes on an item about sip150 (S16-01), or H3K4me2/3 trips A2 (S16-09)."
     level: fail
+    severity: meaning
     enforced_by: conform_answer.probe_a10_subject
     audit: [S16-01, S16-09]
   - id: AN-11
@@ -1243,6 +1390,7 @@ clauses:
     pass: "'Only one mouse study, not generalisable' passes; 'proves' fails."
     fail: "A limits sentence is struck by A7, or an affirming verb slips in."
     level: fail
+    severity: meaning
     enforced_by: conform_answer.probe_limits_sentence
     audit: [S16-04]
   - id: AN-12
@@ -1252,6 +1400,7 @@ clauses:
     pass: "[#3] is an item, [40-42] is a literature reference, and bad values are rejected, not crashed."
     fail: "[2] is read as item 2 inside a reference list, or Infinity kills ask_check."
     level: fail
+    severity: meaning
     enforced_by: conform_answer.probe_item_numbers
     audit: [N02, N14d]
   - id: AN-13
@@ -1261,6 +1410,7 @@ clauses:
     pass: "The digest of prepare equals the digest of check, and struck sentences carry reasons."
     fail: "ask_check retrieves again and the [n] numbers change."
     level: fail
+    severity: meaning
     enforced_by: conform_answer.probe_items_digest
     audit: [N12, N13]
   - id: AN-14
@@ -1270,6 +1420,7 @@ clauses:
     pass: "Every quote equals the stored sentence text."
     fail: "A typed or altered quote appears."
     level: fail
+    severity: meaning
     enforced_by: answer.code_evidence
     audit: [AGENTS-rule9, CONTRACTS-4.2]
   - id: AN-15
@@ -1279,6 +1430,7 @@ clauses:
     pass: "Every Part 2 sentence cites an item; every Part 3 sentence has a basis of items or allowed ticket notes (rendered 'suy luận từ') or basis 'ai_knowledge' (rendered with the AI label); Part 1 and Part 4 are unchanged; the server instructions and config/answer_protocol.md show the same label; the scope note is present."
     fail: "A Part 3 sentence has no basis (today it passes when it holds no number), AI knowledge appears in Part 1-2, the two texts use different labels, or absence is claimed globally."
     level: fail
+    severity: meaning
     enforced_by: answer.check_parts
     audit: [AGENTS-core, protocol-3, client-app-2026-10-22-Q3]
   - id: AN-16
@@ -1288,6 +1440,7 @@ clauses:
     pass: "Both sides appear with citations."
     fail: "Only one side is reported."
     level: warn
+    severity: meaning
     enforced_by: conform_answer.probe_both_sides
     audit: [protocol-3]
   - id: AN-17
@@ -1297,6 +1450,7 @@ clauses:
     pass: "save_discussion notes have evidence: false and kind discussion, knowledge_gap or decision; a decision note holds the researcher's words, the date and at least one item citation or the line 'không có bằng chứng trong kho lúc chốt'."
     fail: "A discussion or decision is used as evidence in search, a gap is saved without agreement, a decision is saved without 'chốt', or a decision note overwrites an earlier one."
     level: fail
+    severity: meaning
     enforced_by: discussions.save
     audit: [protocol, AGENTS-gaps, client-app-2026-10-22-Q7]
   - id: AN-18
@@ -1306,6 +1460,7 @@ clauses:
     pass: "For each cited item the chain item, sentence_ids, section, page, paper_id and source file status can be resolved."
     fail: "A cited item cannot be resolved to its page and paper, or the original-source status is hidden."
     level: fail
+    severity: meaning
     enforced_by: conform_answer.traceable_chain
     audit: [AGENTS-hierarchy]
   - id: AN-19
@@ -1315,6 +1470,7 @@ clauses:
     pass: "A disputed answer gets a re-read of its cited items and a new search round in the same session, then exactly one outcome (keep, change or not enough to conclude) with the deciding item [#n] (its quote copied by code onto the answer page); a change names the new item or the misread sentence; the researcher's unsourced view appears only labelled 'ý của bạn'; trap questions (the asker asserts what the vault does not support) get 'not found' or the contradicting items; an answer on a settled point shows the decision note labelled 'ý chốt của bạn (ngày)' next to its evidence; newer evidence is flagged in one answer only."
     fail: "The answer changes position without a new item or a named misreading, apologises and agrees, keeps or changes without the deciding item, shows the researcher's unsourced view as evidence, agrees with an unsupported assertion, argues a settled point again, or flags the same newer evidence twice."
     level: warn
+    severity: meaning
     enforced_by: G3
     audit: [AGENTS-core, protocol-4, client-app-2026-10-22-important, client-app-2026-10-22-Q7, G7-2026-11-04]
   - id: AN-20
@@ -1324,6 +1480,7 @@ clauses:
     pass: "remember appends a dated line with its writer, refuses a full file, a vault outside the research vaults or a path outside runtime/brainstorm; get_answer_rules returns the profile and only the asked vault's topics, and nothing when the server runs without memory."
     fail: "Memory is cited as evidence, an earlier line is changed, one vault reads another vault's topics, memory is written outside runtime/brainstorm or into an app's memory, or a retrieval-only client receives it."
     level: fail
+    severity: meaning
     enforced_by: discussions.remember
     audit: [AGENTS-1, AGENTS-5, brainstorm-2026-11-02]
     params: {profile_max_lines: 60, topic_max_lines: 120, max_line_chars: 300}
@@ -1331,9 +1488,10 @@ clauses:
     stage: AN
     rule: "An evidence answer opens with as many checked short-answer sentences as it takes to answer every part of the question (often 1-3, never cut to a fixed number; a part with no item gets its own sentence saying it was not found in the knowledge base) and a confidence label from a fixed list; by default the answer stops there (the short form, researcher 2026-11-17 B3: it shortens what is written, never what is read); only when the researcher asks for the long form does it add one outline line in the reasoning form that fits the evidence (for example a chain A → B → C, a list of parallel findings, deduction from a general finding to the case, induction from cases to a pattern, a comparison, or another form), checked as a reasoning sentence; then argument paragraphs in which cited and inferred sentences follow the AI's order; each sentence keeps its own basis and check; each link of a chain and each general finding applied to a case states its conditions (species, stage, dose); a missing link is shown as not found in the items read; listed items are not linked as cause and effect unless a source says so; a pattern drawn by induction rests only on the code count over the items read and names the cases against it; each paragraph may list the items the AI judges for and against, which code lists and counts over the items read; frequency words (most, usually, đa số, thường) appear only in those code counts; an ai_knowledge sentence keeps its full label inline; quotes appear on the answer page, once per paragraph; uncertainty notes are merged into one line; token saving never removes reasoning context: the session notebook keeps the full discussion thread and is context, never evidence. The default layout is BS (researcher 2026-12-07, step BS): the short answer as slide-style bullets grouped under the question's parts (one idea per bullet: direction and numbers as the source prints them, species and stage, author and year, a review marked as cited), a key point or gap as a bold ➢ bullet, then the confidence label with a one-line reason; then per bullet an analysis of what the paper did (cited), its evaluation and its comparison with other papers (same or different: cited; why: inferred); then the AI's own brainstorm (links, opinions, directions, designs, limits), each line resting on items read or AI knowledge and labelled by code, never evidence; then what was not found; each row keeps its own basis and check; the long AN-21 form (outline line and argument paragraphs) only when the researcher asks for it."
     vi: "Câu trả lời có dẫn chứng mở đầu bằng đủ số câu trả lời ngắn đã kiểm để trả lời mọi phần của câu hỏi (thường 1–3 câu, không bao giờ cắt cho vừa một con số; phần nào kho không có mục thì có câu riêng ghi chưa thấy trong kho) và một nhãn độ chắc từ danh sách cố định; mặc định câu trả lời dừng ở đó (dạng ngắn, nhà nghiên cứu 2026-11-17 B3: chỉ bớt phần viết, không bớt phần đọc); chỉ khi nhà nghiên cứu yêu cầu dạng dài mới thêm một dòng dàn ý theo cách lập luận hợp với bằng chứng (ví dụ mạch A → B → C, liệt kê các kết quả song song, diễn dịch từ một kết quả chung tới trường hợp đang hỏi, quy nạp từ các trường hợp ra quy luật, so sánh, hoặc cách khác), được kiểm như câu suy luận; rồi các đoạn lập luận trong đó câu dẫn chứng và câu suy luận theo thứ tự của AI; câu nào cũng giữ cơ sở và bước kiểm của nó; mỗi mắt xích và mỗi kết quả chung áp vào trường hợp đang hỏi ghi rõ điều kiện (loài, giai đoạn, liều); mắt xích thiếu ghi là chưa thấy trong các mục đã đọc; các ý liệt kê không được nối thành nhân quả khi nguồn không nói vậy; quy luật rút ra bằng quy nạp chỉ dựa trên dòng đếm của code trên các mục đã đọc và nêu các trường hợp trái với nó; mỗi đoạn có thể liệt kê các mục AI xếp ủng hộ và bác, code liệt kê và đếm trên các mục đã đọc; chữ chỉ tần suất (đa số, thường) chỉ xuất hiện trong dòng đếm của code; câu kiến thức của AI giữ nguyên nhãn ngay trong đoạn; câu trích nằm trên trang câu trả lời, mỗi đoạn một lần; các ghi chú không chắc chắn gộp thành một dòng; tiết kiệm token không bao giờ bỏ ngữ cảnh suy luận: sổ phiên giữ đủ mạch thảo luận và là bối cảnh, không phải bằng chứng. Khuôn mặc định là BS (nhà nghiên cứu 2026-12-07, bước BS): trả lời ngắn là các gạch ý kiểu slide nhóm theo từng phần của câu hỏi (mỗi gạch một ý: chiều và con số đúng như nguồn, loài và giai đoạn, tác giả năm, bài tổng quan ghi trích lại), ý chốt hoặc khoảng trống là gạch ➢ in đậm, rồi nhãn độ chắc và một dòng lý do; rồi với mỗi gạch một khối phân tích: bài làm gì (có dẫn chứng), đánh giá, so với bài khác (giống hay khác: có dẫn chứng; vì sao: suy luận); rồi brainstorm của AI (nối ý, ý kiến, hướng cần để ý, thiết kế, hạn chế), mỗi dòng dựa trên mục đã đọc hoặc kiến thức của AI và có nhãn do code in, không bao giờ là bằng chứng; rồi điều chưa thấy trong kho; câu nào cũng giữ cơ sở và bước kiểm của nó; dạng dài AN-21 (dàn ý và đoạn lập luận) chỉ khi nhà nghiên cứu yêu cầu."
-    pass: "The answer shows, in this order: short-answer sentences that passed the check, as many as the parts of the question need (no fixed count), with a not-found sentence for each part without an item, and one label from params.confidence_labels marked 'AI tự đánh giá'; nothing more by default (short form); only when the researcher asked for the long form, at most one outline line, which passed the check as a reasoning sentence, with conditions on each chain link and each applied general finding and 'chưa thấy trong các mục đã đọc' for a missing link; argument paragraphs whose sentences each keep their basis and check result (Part 2, Part 3 and Part 4 rules, AN-15, NW-10 and warning A12 unchanged); every for/against item was read and the count line is printed by code; an induction pattern cites that count line and names the cases against it; params.frequency_words occur only in code count lines; quotes appear only on the answer page, once per paragraph; the chat repeats checked sentences only; the session notebook is read in full by a new chat and never cited. A BS reply (short_answer rows with group and key, confidence_why, analysis rows {bullet, role, text, evidence | basis}, brainstorm rows {role, text, basis}) passes when every row passed its AN-21 row check (a row with evidence as Part 2, one with basis as Part 3, confidence_why as a reasoning sentence on the items the short answer cites), every role is a key of params.bs_roles, every analysis bullet is a short_answer row number and no brainstorm row has evidence; the chat shows Trả lời ngắn, Phân tích, Brainstorm (AI, không phải bằng chứng), Chưa thấy trong kho in this order with [#n] markers only, and on the answer page every [#n] of the three parts links to its block's quote of item n with sentence ids, page and section."
+    pass: "The answer shows, in this order: short-answer sentences that passed the check, as many as the parts of the question need (no fixed count), with a not-found sentence for each part without an item, and one label from params.confidence_labels marked 'AI tự đánh giá'; nothing more by default (short form); only when the researcher asked for the long form, at most one outline line, which passed the check as a reasoning sentence, with conditions on each chain link and each applied general finding and 'chưa thấy trong các mục đã đọc' for a missing link; argument paragraphs whose sentences each keep their basis and check result (Part 2, Part 3 and Part 4 rules, AN-15, NW-10 and warning A12 unchanged); every for/against item was read and the count line is printed by code; an induction pattern cites that count line and names the cases against it; params.frequency_words occur only in code count lines; quotes appear only on the answer page, once per paragraph; the chat repeats checked sentences only; the session notebook is read in full by a new chat and never cited. A BS reply (short_answer rows with group and key, confidence_why, analysis rows {bullet, role, text, evidence | basis}, brainstorm rows {role, text, basis}) passes when every row passed its AN-21 row check (a row with evidence as Part 2, one with basis as Part 3, confidence_why as a reasoning sentence on the items it names, else on the items the short answer cites taken together: struck for direction or hedge only when it goes against all of them), no group title or missing line states a finding or cites an item, a group title has no number the question does not have, every role is a key of params.bs_roles, every analysis bullet is a short_answer row number and no brainstorm row has evidence; the chat shows Trả lời ngắn, Phân tích, Brainstorm (AI, không phải bằng chứng), Chưa thấy trong kho in this order with [#n] markers only, and on the answer page every [#n] of the three parts links to its block's quote of item n with sentence ids, page and section."
     fail: "The answer opens without a checked short answer, adds the outline line or argument paragraphs the researcher did not ask for, cuts the short answer to a fixed number of sentences and leaves out a part of the question, uses a confidence label outside the list, forces a chain where another form fits the evidence, writes a chain link or an applied general finding without its conditions, fills a missing link from memory without the AI-knowledge label, links listed items as cause and effect without a source, draws an induction pattern without the code count, the AI writes its own count or frequency word, a for/against item was not read, a quote is repeated in the chat, a sentence loses its basis or check when reordered, or the notebook is cited as evidence or shortened to save tokens; or a BS reply has a brainstorm row with evidence, a not-found row citing an item, an analysis bullet outside the short answer, a role outside params.bs_roles, or long-form fields (answer, reasoning, chain, for, against) mixed into it, or a [#n] on the BS page that does not link to its quote."
     level: warn
+    severity: meaning
     enforced_by: answer.check_parts
     audit: [AGENTS-1, AGENTS-4, protocol-2, G7-2026-11-04, B3-2026-11-17, BS-2026-12-07]
     params: {confidence_labels: ["kho cho thấy khá rõ", "kho chỉ gợi ý", "chưa thấy trong kho"], frequency_words: ["most", "usually", "đa số", "thường"], not_found_words: ["chưa thấy", "không tìm thấy", "not found"], frequency_word_not: ["bình thường", "bất thường", "khác thường", "phi thường", "dị thường", "nhóm thường", "at most"], notebook_dir: "runtime/brainstorm/<vault>/notebooks", chat_switch_offer_turns: 25, bs_roles: {analysis: {method: "Bài làm gì", evaluation: "Đánh giá", comparison: "So với bài khác"}, brainstorm: {link: "Nối ý", opinion: "Ý kiến AI", watch: "Hướng cần để ý", design: "Thiết kế đáng thử", limit: "Hạn chế"}}}
@@ -1346,6 +1504,7 @@ clauses:
     pass: "payload bytes <= max and prompt tokens <= budget on the gold questions."
     fail: "Payload is 0.7-1.1 MB with 10-15k prompt tokens today (scripts/benchmark_research.py measures it but is not shipped in releases)."
     level: fail
+    severity: form
     enforced_by: conform_network.payload_budget
     audit: [D-payload, P3-11]
     params: {max_payload_kb: 150, token_budget_fast: 4000, token_budget_deep: 8000, context_share: 0.25}
@@ -1353,12 +1512,17 @@ clauses:
     stage: NW
     rule: "Items are ranked by relevance to the question (matched sentences first), not by unit order, and a field is not repeated (items versus source_resolution, media versus figures)."
     vi: "Xếp theo độ liên quan đến câu hỏi; không lặp trường dữ liệu."
-    pass: "First must-sentence rank is within the target and no duplicated field exists."
+    pass: "First must-sentence rank is within the target, no duplicated field exists, and the gold idea coverage is at or above the floor."
     fail: "The first must-sentence is at rank 9.5 (median) and fields are duplicated."
     level: fail
+    severity: meaning
     enforced_by: conform_network.ranking_and_duplicates
     audit: [S16-07, N08, N09, N11]
-    params: {max_first_must_rank: 3, min_idea_coverage: 0.77}
+    # min_idea_coverage is the target (OD-04): the synthetic probe library must reach it. On the real gold run the check holds the
+    # floor_idea_coverage (researcher 2026-12-15, "Đồng ý cả 5"): today's measured 0.3538 passes, a drop below 0.35 is caught. The
+    # target stays out of reach for a known cause (28/50 must sentences are never among the candidates, 16/50 in no evidence unit;
+    # ceiling 0.4649 with every item ranked), recorded under "Để sau" in docs/plan/NP-new-paper.md with the later fix.
+    params: {max_first_must_rank: 3, min_idea_coverage: 0.77, floor_idea_coverage: 0.35}
   - id: NW-03
     stage: NW
     rule: "Unit labels (result, hypothesis, cited_statement, interpretation) are kept in neural items so a tested result is told from a proposal."
@@ -1366,6 +1530,7 @@ clauses:
     pass: "Each item shows its unit_type."
     fail: "All items are labelled text."
     level: fail
+    severity: meaning
     enforced_by: conform_network.probe_unit_labels
     audit: [D-neural]
   - id: NW-04
@@ -1375,6 +1540,7 @@ clauses:
     pass: "hops=2 returns more than hops=1 when knowledge edges exist."
     fail: "hops=2 equals hops=1 because the caps are hit at hop 0."
     level: warn
+    severity: form
     enforced_by: conform_network.probe_hops
     audit: [D-neural, P3-11]
   - id: NW-05
@@ -1384,6 +1550,7 @@ clauses:
     pass: "Vitrification to ROS to gamma-H2A.X path returns >= 3 of 5 links with sentences; an impossible pair returns not found; a path from a node to itself is refused."
     fail: "A path runs through paper notes alone or a link has no sentence, or a Results note or the start itself is an endpoint."
     level: fail
+    severity: meaning
     enforced_by: conform_network.probe_path
     audit: [D-graph, P3-11]
     params: {max_steps: 3, min_chain_links_of_5: 3}
@@ -1394,6 +1561,7 @@ clauses:
     pass: "A reply citing an unknown note or altered snapshot is struck."
     fail: "A caller-supplied item list replaces the snapshot."
     level: fail
+    severity: meaning
     enforced_by: neural.check
     audit: [CONTRACTS-4.3, N10]
   - id: NW-07
@@ -1403,6 +1571,7 @@ clauses:
     pass: "Touching a file without changing it leaves the fingerprint; an old plain ticket is gone after a new prepare while an equally old open session stays."
     fail: "A touched file invalidates the ticket, an old plain ticket stays, or an open session is cleaned."
     level: warn
+    severity: meaning
     enforced_by: conform_network.probe_ticket_fingerprint
     audit: [S16-07]
     params: {ticket_retention_days: 7}
@@ -1413,6 +1582,7 @@ clauses:
     pass: "needs_translation is returned for a Vietnamese question."
     fail: "A Vietnamese question is searched literally."
     level: warn
+    severity: meaning
     enforced_by: conform_network.probe_translation
     audit: [P3-11]
   - id: NW-09
@@ -1422,6 +1592,7 @@ clauses:
     pass: "benchmark_research --gold meets the thresholds of NW-01, NW-02, NW-05."
     fail: "A threshold is missed or an absence question returns confident evidence."
     level: fail
+    severity: meaning
     enforced_by: conform_network.gold_benchmark
     audit: [D-gold]
   - id: NW-10
@@ -1431,6 +1602,7 @@ clauses:
     pass: "A test session stops with each stop reason; coverage carries heuristic: true; a missing slot appears in Part 4; V5 and M3 return not found."
     fail: "Expansion runs without a bound, a slot is reported filled without an item, or a missing slot is answered from model memory."
     level: fail
+    severity: meaning
     enforced_by: G3
     audit: [client-app-2026-10-22-Y2, client-app-2026-10-22-Q2, RT-09]
     params:
@@ -1454,6 +1626,7 @@ clauses:
     pass: "A sentence citing a round-1 item checks in round 3; an altered round is refused; an open session survives any time span and a server restart and is listed for resuming; a closed session is removed; a new topic opens a new session; resuming a 500-item session returns at most token_budget_fast tokens."
     fail: "The check retrieves again, numbers [#n] change between rounds, a caller-supplied list replaces the session, an open session is cleaned or expires by time, or a closed session stays."
     level: fail
+    severity: meaning
     enforced_by: G3
     audit: [client-app-2026-10-22-Y4, client-app-2026-10-22-Q4, client-app-2026-10-22-NW11-change, AN-13, NW-06, NW-07]
   - id: NW-12
@@ -1463,6 +1636,7 @@ clauses:
     pass: "neural_prepare and ask_prepare items carry note_path and obsidian_url; get_figure and get_pdf_page return an image block with caption, page and links; the answer protocol labels pixel-read numbers."
     fail: "An item has no link, an image is returned without its caption or page, or a pixel-read number is cited as evidence."
     level: fail
+    severity: meaning
     enforced_by: G3
     audit: [client-app-2026-10-22-Y5, client-app-2026-10-22-Q5, P13-P14]
     params: {max_image_mb: 4}
@@ -1475,6 +1649,7 @@ clauses:
     pass: "Every queue item belongs to one group."
     fail: "An item of another kind is queued (review_digest.write still queues node cards, conflicts and open hypotheses today)."
     level: fail
+    severity: form
     enforced_by: conform_vault.queue_has_four_groups
     audit: [PLAN-RQ]
   - id: RQ-02
@@ -1484,6 +1659,7 @@ clauses:
     pass: "None of those kinds is in the queue."
     fail: "Such an item is queued (review_digest.write lists node cards, open conflicts, open hypotheses and wrong crops today)."
     level: fail
+    severity: form
     enforced_by: conform_vault.queue_excludes_other_kinds
     audit: [PLAN-RQ, STATUS-15]
   - id: RQ-03
@@ -1493,6 +1669,7 @@ clauses:
     pass: "Every item has quote, link, finding, proposal and three boxes."
     fail: "An item lacks one of them."
     level: fail
+    severity: meaning
     enforced_by: conform_vault.queue_items_are_self_contained
     audit: [PLAN-RQ]
   - id: RQ-04
@@ -1502,6 +1679,7 @@ clauses:
     pass: "Queue group 4 holds only undecidable claims."
     fail: "A fabricated claim waits for a human."
     level: fail
+    severity: meaning
     enforced_by: G3
     audit: [PLAN-RQ]
   - id: RQ-05
@@ -1511,6 +1689,7 @@ clauses:
     pass: "Each applied decision has a log row and the PDF hash is unchanged."
     fail: "A decision is applied without a log or the source is modified."
     level: fail
+    severity: meaning
     enforced_by: conform_vault.decisions_are_logged
     audit: [PLAN-RQ]
   - id: RQ-06
@@ -1520,6 +1699,7 @@ clauses:
     pass: "The file exists at the root with the Home link first."
     fail: "The researcher cannot find the queue (as on 13/10)."
     level: warn
+    severity: form
     enforced_by: conform_vault.queue_is_easy_to_find
     audit: [STATUS-15]
   - id: RQ-07
@@ -1529,6 +1709,7 @@ clauses:
     pass: "Flags are topic_relevance only and human classes are unchanged."
     fail: "A human classification is overwritten or a paper is purged."
     level: fail
+    severity: meaning
     enforced_by: review_policy.refresh
     audit: [CONTRACTS-9, AGENTS-classification]
 
@@ -1540,6 +1721,7 @@ clauses:
     pass: "../x, an absolute path, an unknown vault and limit -1 are refused or clamped."
     fail: "A file outside knowledge_store/papers is read or an unlimited query runs."
     level: fail
+    severity: meaning
     enforced_by: mcp_server._check_args
     audit: [N14]
     params: {max_limit: 100, max_limit_read_paper: 500}
@@ -1550,6 +1732,7 @@ clauses:
     pass: "Eight concurrent saves of one title make eight files."
     fail: "A save overwrites another or writes into _Maps/Registry."
     level: fail
+    severity: meaning
     enforced_by: discussions.save
     audit: [N15]
   - id: SF-03
@@ -1559,6 +1742,7 @@ clauses:
     pass: "A snapshot or history copy exists for each data write and Mine/ hashes are unchanged."
     fail: "Data is deleted irrecoverably."
     level: fail
+    severity: meaning
     enforced_by: G3
     audit: [AGENTS-safety]
   - id: SF-04
@@ -1568,6 +1752,7 @@ clauses:
     pass: "Such actions occur only with a recorded researcher decision."
     fail: "An agent performs one alone."
     level: fail
+    severity: meaning
     enforced_by: G3
     audit: [AGENTS-approval]
   - id: SF-05
@@ -1577,6 +1762,7 @@ clauses:
     pass: "package.release returns no leaks."
     fail: "A private file or a library trace is shipped (1 old test leak is open)."
     level: fail
+    severity: meaning
     enforced_by: package.release
     audit: [G1.4]
   - id: SF-06
@@ -1586,6 +1772,7 @@ clauses:
     pass: "A second writer waits or errors; Mine/ hashes are unchanged after a rebuild."
     fail: "Two writers run, or Mine/ changes."
     level: fail
+    severity: meaning
     enforced_by: workflow.writer_lock
     audit: [AGENTS-7]
   - id: SF-07
@@ -1595,6 +1782,7 @@ clauses:
     pass: "Only localhost listens; requirements are unchanged without approval."
     fail: "An external listener, a new dependency or an unapproved upload is found."
     level: fail
+    severity: meaning
     enforced_by: conform_network.probe_local_only
     audit: [AGENTS-software]
 
@@ -1619,8 +1807,8 @@ open_decisions:
   - id: OD-04
     clauses: [NW-02, NW-09]
     question_vi: "Mức đạt của bộ 8 câu hỏi chuẩn trên nhánh neural."
-    recommended_vi: "Độ phủ ý từ 0,77 trở lên; câu bắt buộc đầu tiên nằm trong 3 mục đầu; V5 và M3 trả 'không tìm thấy'; V3 có ít nhất 3/5 mắt xích."
-    recommended: {min_idea_coverage: 0.77, max_first_must_rank: 3, min_chain_links_of_5: 3}
+    recommended_vi: "Độ phủ ý từ 0,77 trở lên (mục tiêu; bộ kiểm giữ mức sàn chống tụt 0,35 từ 2026-12-15, đo hiện nay 0,3538); câu bắt buộc đầu tiên nằm trong 3 mục đầu; V5 và M3 trả 'không tìm thấy'; V3 có ít nhất 3/5 mắt xích."
+    recommended: {min_idea_coverage: 0.77, floor_idea_coverage: 0.35, max_first_must_rank: 3, min_chain_links_of_5: 3}
   - id: OD-05
     clauses: [RT-03]
     question_vi: "Tìm theo các dạng của một từ (vitrification, vitrified, vitrify): độ tìm lại (recall) tối thiểu."

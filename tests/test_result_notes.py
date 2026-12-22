@@ -110,6 +110,16 @@ class ResultNotesTests(unittest.TestCase):
         self.assertNotIn("tables.jsonl", text)
         self.assertNotIn("```json", text)
 
+    def test_a_figure_flag_is_shown_under_its_figure(self):
+        from kbsys import flags
+        self.paper("one")
+        line = "\u2691 FG-06: the flagged line"
+        with patch.object(result_notes.media, "bundles", return_value=[self.bundle("one")]), \
+                patch.object(flags, "keys", return_value=["one:F1"]), patch.object(flags, "lines", return_value=[line]):
+            text = "\n".join(result_notes.render_figures_and_tables(self.paper_meta("one"), self.vault))
+        self.assertEqual(text.count(line), 1)  # right under its figure, not repeated as an object without an entry
+        self.assertLess(text.index("### Figure 1"), text.index(line))
+
     def paper_meta(self, pid):
         return db.read_json(db.paper_dir(pid) / "metadata.json")
 

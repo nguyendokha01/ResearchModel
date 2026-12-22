@@ -37,15 +37,55 @@ class ReagentPhraseTests(unittest.TestCase):
     def test_british_and_misspelt_fetal_bovine_serum_are_reagents(self):
         bovine = {"name": "Bovine", "type": "species"}
         fetus = {"name": "Fetus", "type": "cell_type"}
-        for text in ("with 20% (v/v) foetal bovine serum (FBS; A100-001A)", "and 10% fetus bovine serum in an atmosphere"):
+        for text in ("plus 12% (v/v) foetal bovine serum (FBS; X-1)", "and 10% fetus bovine serum in an atmosphere"):
             self.assertFalse(concepts._pattern_matches(text, concepts._regex("bovine"), bovine), text)
         self.assertFalse(concepts._pattern_matches("and 10% fetus bovine serum in an atmosphere", concepts._regex("Fetus"), fetus))
         self.assertTrue(concepts._pattern_matches("the human fetus liver was used", concepts._regex("Fetus"), fetus))
         self.assertTrue(concepts._pattern_matches("bovine embryos were vitrified.", concepts._regex("bovine"), bovine))
 
+    def test_the_shared_list_is_read_from_config(self):
+        self.assertIn("horse serum", presentation.SPECIES_REAGENT_PHRASES)  # config/generic_terms.yaml reagent_phrases
+        self.assertEqual(presentation.mask_reagents("in 10% horse serum."), "in 10%" + " " * 12 + ".")
+
+    def build(self, sentences, confirmed=False, overrides={"drop_reagent_fragments": True}):
+        """build_registry over one species term 'Horse' and these library sentences."""
+        temp = Path(tempfile.mkdtemp())
+        if confirmed:
+            db.write_jsonl(temp / "concepts.jsonl", [{"concept_id": "local:horse", "name": "Horse", "type": "species", "status": "human_confirmed"}])
+        con = sqlite3.connect(":memory:")
+        con.row_factory = sqlite3.Row
+        con.execute("CREATE TABLE paper_terms (term_type TEXT, term TEXT)")
+        con.execute("CREATE TABLE sentences (text TEXT, section TEXT)")
+        con.executemany("INSERT INTO paper_terms VALUES (?, ?)", [("species", "Horse"), ("molecules", "Horse serum")])
+        con.executemany("INSERT INTO sentences VALUES (?, 'results')", [(t,) for t in sentences])
+        with patch.object(concepts.config, "load", return_value={"synonyms": [], "concept_parents": {}}), \
+                patch.object(concepts.config, "STORE", temp), patch.object(concepts.mesh, "available", return_value=False):
+            return {r["name"] for r in concepts.build_registry(con, overrides).records}
+
+    def test_a_species_word_seen_only_inside_a_reagent_phrase_makes_no_node(self):
+        self.assertEqual(self.build(["Cells were blocked in 10% horse serum."]), {"Horse serum"})
+        self.assertEqual(self.build(["Cells were blocked in 10% horse serum.", "Embryos of horses were frozen."]),
+                         {"Horse", "Horse serum"})  # a real use elsewhere (plural) keeps the node
+        self.assertEqual(self.build(["Cells were blocked in 10% horse serum."], confirmed=True), {"Horse", "Horse serum"})
+        self.assertEqual(self.build(["Cells were blocked in 10% horse serum."], overrides={"drop_reagent_fragments": False}), {"Horse", "Horse serum"})  # switch off
+        self.assertEqual(self.build(["Cells were blocked in 10% horse serum."], overrides=None), {"Horse serum"})  # config/standard.yaml: on since 3.1.0
+
+    def test_nd04_reports_a_reagent_only_node_but_not_a_plural_real_use(self):
+        from kbsys import conform_graph
+        from kbsys.conform import Store
+        from tests.standard.cases_graph import mem_db, record
+
+        def violations(text):
+            con = mem_db([("p1:S0001", "p1", text)], [("local:horse", "p1", "studied", 1, '["results"]', "p1:S0001")])
+            horse = record("Horse", "species", synonyms=["Horses"])
+            return list(conform_graph.no_generic_nodes(Store(con=con, concepts=[horse], vaults=[])))
+
+        self.assertEqual(violations("Embryos from cattle, rabbits, horses and pigs were frozen."), [])  # was reported (the name only)
+        self.assertEqual(violations("Sections were blocked in 10% horse serum."), ["registry node local:horse comes only from reagent phrases"])
+
     def test_dura_mater_is_not_the_mater_gene(self):
         self.assertTrue(presentation.homonym_blocked("Mater", "The dura mater was kept intact."))
-        self.assertFalse(presentation.homonym_blocked("Mater", "Genes involved in early development (i.e., Mater gene) were lower."))
+        self.assertFalse(presentation.homonym_blocked("Mater", "Two transcripts fell (one from the Mater gene) after culture."))
 
 
 class UniqueIdTests(unittest.TestCase):

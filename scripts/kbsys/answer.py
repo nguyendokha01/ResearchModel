@@ -601,6 +601,18 @@ def _unit_details(paper_id, unit_ids):
     return {u["unit_id"]: u for u in read_jsonl(paper_dir(paper_id) / "evidence.jsonl") if u["unit_id"] in wanted}
 
 
+def part_run(query, r):
+    """RT-05: the search summary of one query (a part of the question); the written answer names every part not found."""
+    return {"query": query, "mode": r["mode"], "total": r["total"], "groups": len(r["groups"]),
+            "best_groups_matched": r.get("best_groups_matched", 0), "not_found": r.get("not_found", False),
+            "not_found_message": r.get("not_found_message")}
+
+
+def not_found_lines(runs):
+    """RT-05 / AN-21: one Part 4 line per question part (query) whose search says not found, written by code."""
+    return list(dict.fromkeys(f"«{r['query']}»: {r['not_found_message']}" for r in runs or () if r.get("not_found")))
+
+
 def collect(con, cfg, queries, vault, all_vaults, filters, max_items):
     """Evidence items of all queries.  Every query keeps its own top items (a fair share of the
     slots, RT-07); the rest of the slots go to the best scores."""
@@ -608,9 +620,7 @@ def collect(con, cfg, queries, vault, all_vaults, filters, max_items):
     share = max(1, max_items // max(len(queries), 1))
     for q in queries:
         r = find.search(con, cfg, q, vault=vault, all_vaults=all_vaults, filters=filters, limit=max_items)
-        runs.append({"query": q, "mode": r["mode"], "total": r["total"], "groups": len(r["groups"]),
-                     "best_groups_matched": r.get("best_groups_matched", 0), "not_found": r.get("not_found", False),
-                     "not_found_message": r.get("not_found_message")})   # RT-05: the written answer must say it
+        runs.append(part_run(q, r))
         own = sorted(source_items(con, r["hits"], r["groups"]), key=lambda h: -h["score"])
         reserved += [h["id"] for h in own[:share]]
         for h in own:
@@ -682,6 +692,12 @@ def add_context(con, hits, top, window, max_total):
     return hits + extra
 
 
+def _unit_flags(item, vault=None):
+    """The v1.11 flag lines the paper note shows under the evidence unit of an item (CT.1 point 3); none for a sentence."""
+    from . import flags  # late: flags reaches the conform checks, which import this module
+    return flags.unit_lines(item, vault) if item.get("kind") == "unit" else []
+
+
 def _item_block(n, h, card):
     where = f"{section_label((h['sections'] or [''])[0])}, p. {', '.join(str(p) for p in h['pages'])}"
     kind = h["unit_type"] or h.get("sentence_kind") or "sentence"
@@ -694,6 +710,7 @@ def _item_block(n, h, card):
     from . import figure_reading  # late: figure_reading imports answer
     flags = figure_reading.sentence_warnings(h["paper_id"])
     lines += [f"WARNING: {flags[sid]}" for sid in dict.fromkeys(h.get("sentence_ids") or []) if sid in flags]
+    lines += [f"WARNING: {line}" for line in _unit_flags(h)]  # v1.11: the flags the paper note shows under this unit
     if h.get("cited_refs"):
         refs = "; ".join(f"[{r['num']}] {r['first_author'] or '?'} {r['year'] or ''}" for r in h["cited_refs"])
         lines.append(f"This passage cites other papers: {refs}")
@@ -878,7 +895,7 @@ def _item_identifier_terms(item, card):
     return terms
 
 
-def check_sentence(sentence, items, cards, limits=False, part2=False, text_markers=True, scope="answer", unopened=()):
+def check_sentence(sentence, items, cards, limits=False, part2=False, text_markers=True, scope="answer", unopened=(), pooled=False):
     """Returns {"check": "ok" | "struck:A?", "problems": [...], "warnings": [...]}.
 
     `limits`: a "cannot conclude" sentence (it names claims the sources do NOT support), so the
@@ -888,7 +905,9 @@ def check_sentence(sentence, items, cards, limits=False, part2=False, text_marke
     statement merging several papers) pools the numbers of every cited item and skips A10 (D-PENDING-8, NC-01).
     Evidence values that are not item numbers (bool, float, NaN, Infinity, text) strike A1.
     `unopened` (NW-11): item numbers the client never received in full; a Part 2 sentence (`part2`) citing one, by its
-    evidence list or a "[#n]" marker, gets the warning A12 (never a strike)."""
+    evidence list or a "[#n]" marker, gets the warning A12 (never a strike).
+    `pooled` (BS confidence_why naming no item): a line about the whole evidence base restates no one item, so A6 strikes
+    only when it contradicts every cited item with a direction and A7 only when every cited item's read is hedged (CT.d)."""
     nfc = lambda value: unicodedata.normalize("NFC", value)   # CHR-01: an NFD answer is judged like its NFC form
     text = nfc(str(sentence.get("text") or ""))
     ev = sentence.get("evidence")
@@ -951,7 +970,7 @@ def check_sentence(sentence, items, cards, limits=False, part2=False, text_marke
     reads = [r for r in map(hedge_read, cited) if r is not None] if not limits else []
     kept = {x["category"] for x in _hedge_hits(text)}
     # a claim whose only hedge is a null result ("không đáng kể") keeps a source hedge only if that source sentence is a null result too
-    if reads and (not kept or (kept == {"non_significance"} and any(
+    if reads and (not pooled or len(reads) == len(cited)) and (not kept or (kept == {"non_significance"} and any(
             {x["category"] for x in _hedge_hits(r)} - {"non_significance"} or not _is_hedged(r) for r in reads))):
         problems.append('A7')
 
@@ -981,20 +1000,25 @@ def check_sentence(sentence, items, cards, limits=False, part2=False, text_marke
         # direction is still struck (G7F W16, NC-01); only when that mark is the item's one p-value, no but/while/whereas
         # joins a second finding, and the sentence states no other direction (an English card's "increased" is read by
         # directions only; review W16)
-        alone = (len(re.findall(r"(?<![\w])p\s*[<>=≤≥]", h["text"], re.I)) == 1 and not CONTRAST.search(h["text"])
-                 and directions(text) - {"no_change"} <= found)
+        mark = r"(?<![\w])p\s*[<>=≤≥]"
+        alone = (len(re.findall(mark, h["text"], re.I)) == 1 and not CONTRAST.search(h["text"])
+                 and directions(text) - {"no_change"} <= found
+                 # the mark's own clause states that direction: "X decreased significantly and Y rose (P > 0.05)" holds
+                 # the mark of Y, so X's decrease is not widened (CT.d)
+                 and found <= directions(next(c for c in re.split(r"\band\b|;", h["text"]) if re.search(mark, c, re.I))))
         return found | ({"no_change"} if alone and NON_SIGNIFICANCE.search(h["text"]) else set())
     dirs = [d for d in map(direction, cited) if d]
     if dirs and not limits:
         up, down, same = bool(VI_UP.search(text)), bool(VI_DOWN.search(text)), bool(VI_NOCHANGE.search(text) or NON_SIGNIFICANCE.search(text))
         wrong = set()   # unit directions this sentence contradicts; every cited unit that has one counts
-        if up and not same:
-            wrong |= {"no_change"} | ({"decrease"} if not down else set())
-        if down and not same:
-            wrong |= {"no_change"} | ({"increase"} if not up else set())
+        # "nhiệt độ không đổi, số tế bào giảm": the no-change of another measure does not cancel the change it states (CT.d)
+        if up:
+            wrong |= ({"no_change"} if not same else set()) | ({"decrease"} if not down else set())
+        if down:
+            wrong |= ({"no_change"} if not same else set()) | ({"increase"} if not up else set())
         if same and not up and not down:
             wrong |= {"increase", "decrease"}
-        if any(d <= wrong for d in dirs):
+        if (all if pooled else any)(d <= wrong for d in dirs):
             problems.append("A6")
 
     # A10 subject / condition: an identifier or condition term of the sentence that no cited item holds
@@ -1128,7 +1152,7 @@ def _numeric_refs(values):
     return sorted(set(nums)), notes
 
 
-def check_reasoning(sentence, items, cards, note_texts=(), note_refs=()):
+def check_reasoning(sentence, items, cards, note_texts=(), note_refs=(), pooled=False):
     """Check a Part 3 sentence. AN-15: exactly one kind of basis: item numbers and/or allowed ticket notes, or
     `ai_knowledge` alone; anything else strikes A11."""
     text = str(sentence.get("text") or "")
@@ -1139,7 +1163,7 @@ def check_reasoning(sentence, items, cards, note_texts=(), note_refs=()):
     allowed_notes = {str(ref).strip().strip("[]") for ref in (note_refs or ())}
     unknown_notes = sorted(note for note in set(notes) if note.strip().strip("[]") not in allowed_notes)
     if nums:
-        checked = check_sentence({"text": text, "evidence": nums}, items, cards)
+        checked = check_sentence({"text": text, "evidence": nums}, items, cards, pooled=pooled)
     else:
         # A note-only synthesis has no evidence-item number to satisfy A1, but its numbers
         # must still be present in the text carried by the ticket or source items.
@@ -1232,6 +1256,24 @@ def frequency_words(text):
     return [w for w in standard.param("AN-21", "frequency_words") if re.search(whole(w), folded)]
 
 
+def _asked_numbers(text, questions=()):
+    """A2 of a line that may only name what was asked: every number it has is a number of the question(s)."""
+    pool = set().union(*(set().union(*_answer_numbers(str(q))) for q in questions if q))
+    plain, alt = _answer_numbers(text)
+    return plain <= pool or alt <= pool
+
+
+def _states_finding(text, questions=()):
+    """A3 (AN-11) of a line that may only name a part of the question or what was not found (a BS group title, a missing
+    line): a definitive, result, direction or effect word that is neither a word of the question ("Vì sao số tế bào tăng"
+    repeats it) nor negated earlier in its clause ("chưa thấy bài nào cho thấy X tăng"). ponytail: lexicon check only."""
+    asked = {w.casefold() for q in questions if q for w in re.findall(r"\w+", unicodedata.normalize("NFC", str(q)))}
+    text = re.sub(r"\w+", lambda m: " " if m.group(0).casefold() in asked and not _NEGATED.fullmatch(m.group(0)) else m.group(0),
+                  unicodedata.normalize("NFC", str(text)))
+    return _affirms(text) or any(not _NEGATED.search(_CLAUSE_END.split(text[:m.start()])[-1])
+                                 for rx in (VI_UP, VI_DOWN, VI_NOCHANGE, EFFECT_VERB) for m in rx.finditer(text))
+
+
 def _not_found_row(row, questions=()):
     """AN-21 (amendment A1): a short-answer row `{text, not_found: true}` saying a part of the question has no item. It
     cites nothing (LayoutError otherwise); it must say so with an AN-21 params.not_found_words phrase (else A1), carry no
@@ -1243,12 +1285,10 @@ def _not_found_row(row, questions=()):
     text = unicodedata.normalize("NFC", str(row.get("text") or "")).strip()
     words = [unicodedata.normalize("NFC", w).casefold() for w in standard.param("AN-21", "not_found_words")]
     pieces = [p for a, b in sentence_utils.split_sentences(text) for p in text[a:b].split(";") if p.strip()] or [text]
-    pool = set().union(*(set().union(*_answer_numbers(str(q))) for q in questions if q))
-    plain, alt = _answer_numbers(text)
     # ponytail: lexicon check only; a comma-joined claim with no direction/definitive/effect word still passes
     claim = _affirms(text) or any(rx.search(text) for rx in (VI_UP, VI_DOWN, VI_NOCHANGE, EFFECT_VERB))
     problems = ([] if all(any(w in p.casefold() for w in words) for p in pieces) else ["A1"]) \
-        + ([] if plain <= pool or alt <= pool else ["A2"]) + (["A3"] if claim else [])
+        + ([] if _asked_numbers(text, questions) else ["A2"]) + (["A3"] if claim else [])
     return {"text": text, "not_found": True, "check": "struck:" + problems[0] if problems else "ok", "evidence": [],
             "problems": problems, "warnings": [], "reasons": [CHECK_TEXT[p] for p in problems]}
 
@@ -1297,6 +1337,10 @@ def _bs_rows(data, items, cards, note_refs, note_texts, unopened, short, questio
         raise LayoutError("every BS short_answer row needs text: analysis bullet numbers count the rows (BS)")
     if any(_MARKERS.search(str(r.get("group") or "")) for r in short):
         raise LayoutError("a group title cites no item: put the [#n] in its bullets (BS)")
+    for title in dict.fromkeys(str(r.get("group") or "") for r in short):
+        if _states_finding(title, questions) or not _asked_numbers(title, questions):
+            raise LayoutError(f"a group title names a part of the question; it states no finding and no number the question "
+                              f"does not have: put them in its bullets with [#n] (BS): {title!r}")
     roles, out = standard.param("AN-21", "bs_roles"), {}
     for key in ("analysis", "brainstorm"):
         rows = data.get(key)
@@ -1322,8 +1366,10 @@ def _bs_rows(data, items, cards, note_refs, note_texts, unopened, short, questio
     if why and why.strip() and data.get("confidence") is None:   # the chat and the page print the reason after its label
         raise LayoutError("confidence_why is the reason of the confidence label: give confidence too (BS)")
     cited = sorted({n for r in short for n in _cited_numbers(r, items)})
-    why = (None if not (why and why.strip()) else _checked_reasoning([{"text": why, "basis": cited}], items, cards)[0]
-           if cited or _MARKERS.search(why) else _not_found_row({"text": why}, questions))   # no item: may only say "chưa thấy"
+    own = bool(why and _MARKERS.search(why))   # the items it names itself; else the short answer's, pooled (CT.d)
+    why = (None if not (why and why.strip()) else check_reasoning({"text": why, "basis": [] if own else cited}, items, cards,
+                                                                  pooled=not own)
+           if cited or own else _not_found_row({"text": why}, questions))   # no item: may only say "chưa thấy"
     return out["analysis"], out["brainstorm"], why
 
 
@@ -1368,12 +1414,13 @@ def _layout_fields(data, items, unopened, rows):
     return confidence, list(sides.values())
 
 
-def check_parts(data, items, cards, note_refs=(), note_texts=(), unopened=(), read_known=False, question=None):
+def check_parts(data, items, cards, note_refs=(), note_texts=(), unopened=(), read_known=False, question=None, code_missing=()):
     """Normalize/check the four-part reply and add code-owned evidence and uncertainty.
     An AN-21 reply (`is_layout`) also gets its short answer, chain, confidence label and per-paragraph for/against
     checked (LayoutError on a refused field), the warning A13 on every AI row, and one merged uncertainty line.
     `read_known`: `unopened` is the session's exact list (NW-11), so the count line may say "đã đọc".
-    `question` (str or list): the question(s) asked; a not-found short row may repeat their numbers ("phôi 2–4 tế bào")."""
+    `question` (str or list): the question(s) asked; a not-found short row may repeat their numbers ("phôi 2–4 tế bào").
+    `code_missing`: Part 4 lines written by code (RT-05 parts not found), added after the AI's own lines."""
     data = data if isinstance(data, dict) else {}
     layout = is_layout(data)
     bs = layout and is_bs(data)
@@ -1399,6 +1446,11 @@ def check_parts(data, items, cards, note_refs=(), note_texts=(), unopened=(), re
     missing = [str(m.get("text") if isinstance(m, dict) else m).strip()
                for m in (_pick(data, "missing", "gaps") or []) if m]
     missing = [m for m in missing if m and m != "None"]
+    for line in missing if bs else ():   # the AI's own Part 4 lines (CT.d)
+        if _MARKERS.search(line) or _states_finding(line, questions):
+            raise LayoutError(f"a missing line says what was not found or is uncertain; it cites no item and states no "
+                              f"finding: put a finding in the short answer or the analysis with [#n] (BS): {line!r}")
+    missing += [m for m in code_missing if m not in missing]
     unsure = uncertainty_items(items, cited)
     if layout and unsure:   # AN-21: the uncertainty notes are merged into one line
         missing.append("Các mục " + ", ".join(f"[#{n}] ({items[n - 1].get('id', n)})" for n in unsure)
@@ -1664,7 +1716,8 @@ def render_html(checked, items, question, vault=None, cards=None):
         more = f"<details><summary>xem đủ câu</summary>{_e(whole)}</details>" if whole else ""
         return (f'<div class="ev"><div class="meta">{"".join(f"<b>{_e(b)}</b>" for b in badges)}'
                 f"[#{n}] {_e(author)} {_e(year)} · tr. {_e(_page_of(item) if _page_of(item) is not None else 'không rõ')} {note_link(item)}</div>"
-                f'<blockquote title="{_e(item.get("id"))}">{_e(shown)}{more}</blockquote></div>')
+                f'<blockquote title="{_e(item.get("id"))}">{_e(shown)}{more}</blockquote>'
+                + "".join(f'<div class="meta">{_e(line)}</div>' for line in _unit_flags(item, vault)) + "</div>")
 
     def basis_html(row):
         if row.get("basis_kind") == "ai_knowledge":
@@ -1699,7 +1752,8 @@ def render_html(checked, items, question, vault=None, cards=None):
             where, sids = _where_sids(item)
             sources += (f'<div class="ev"><div class="meta">[#{n}] · {_e(where)} · tr. '
                         f"{_e(_page_of(item) if _page_of(item) is not None else 'không rõ')} · {_e(sids)}</div>"
-                        f"<blockquote>{_e(quote(n))}</blockquote></div>")
+                        f"<blockquote>{_e(quote(n))}</blockquote>" + "".join(f'<div class="meta">{_e(line)}</div>' for line in _unit_flags(item, vault))
+                        + "</div>")
         sources += "</div>"
     scope = checked.get("scope_note") or SCOPE_NOTE
     return (f'<!doctype html><html lang="vi"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -1958,9 +2012,13 @@ def answer(con, cfg, question, view="evidence4", speed="fast", vault=None, all_v
             items = add_context(con, items, conf["context_for_top"], conf["context_window"], conf["max_total_items"])
     cards = find.paper_cards(con, {h["paper_id"] for h in items})
     # RT-05: every query's best item covers too few keyword groups -> say so in the answer, the items stay
-    not_found = bool(runs) and all(r.get("not_found") for r in runs)
-    best = max(runs, key=lambda r: r["best_groups_matched"] / max(r["groups"], 1)) if not_found else {}
+    judged = [r for r in runs if r["query"] in given] or runs  # the given parts decide, not the question run that rides along
+    not_found = bool(runs) and all(r.get("not_found") for r in judged)
+    best = max(judged, key=lambda r: r["best_groups_matched"] / max(r["groups"], 1)) if not_found else {}
     note = best.get("not_found_message")
+    # RT-05 / AN-21: Part 4 names each part not found; the parts are the queries the caller gave (the question run that
+    # rides along is not a part unless given). AI keyword paraphrases are no parts: one note, only when ALL runs miss.
+    lines = not_found_lines([r for r in runs if r["query"] in given] if given else [best] if not_found else [])
     out.update(items=items, papers=cards, queries_run=runs, not_found=not_found, not_found_message=note)
     out["evidence"] = code_evidence(items, cards)
     out["overview"] = overview(items, cards, out["papers_scanned"], runs)
@@ -1974,7 +2032,7 @@ def answer(con, cfg, question, view="evidence4", speed="fast", vault=None, all_v
     if view == "table" or not ai_ok:
         if view == "evidence4":
             out["answer"] = {"evidence": out["evidence"], "answer": [], "sentences": [],
-                              "reasoning": [], "missing": [SCOPE_NOTE] + ([note] if note else [])}
+                              "reasoning": [], "missing": [SCOPE_NOTE] + lines}
             out["markdown"] = render_markdown(out["answer"], items)
         return _finish(out, t0)
 
@@ -1993,21 +2051,21 @@ def answer(con, cfg, question, view="evidence4", speed="fast", vault=None, all_v
     missing = [str(m.get("text") if isinstance(m, dict) else m).strip()
                for m in (_pick(data, "missing", "gaps") if isinstance(data, dict) else None) or [] if m]
     missing = [m for m in missing if m and m != "None"]
+    written = list(missing)   # the AI's own lines; the rest are code's
     if isinstance(data, dict) and data.get("not_found") is True and not missing:
         missing = ["Không tìm thấy bằng chứng trong kho hiện tại cho câu hỏi này."]
-    if note:
-        missing.append(note)
-        if isinstance(data, dict):
-            data["missing"] = missing
+    missing += [m for m in lines if m not in missing]
+    code_missing = [m for m in missing if m not in written]
     if view == "evidence4":
         try:
-            out["answer"] = check_parts(data, items, cards, question=[question, english])
+            out["answer"] = check_parts(data, items, cards, question=[question, english], code_missing=code_missing)
         except LayoutError as e:   # AN-21: the web page shows the four parts and the error; ask_check refuses (agent_tasks)
             out["errors"].append(f"AN-21: {e}")
             out["layout_error"] = str(e)
             out["answer"] = check_parts({k: [{x: v for x, v in r.items() if x not in _PLACE} if isinstance(r, dict) else r
                                              for r in rows] if isinstance(rows, list) else rows
-                                         for k, rows in data.items() if k not in LAYOUT_KEYS}, items, cards)   # old shape: no question needed
+                                         for k, rows in data.items() if k not in LAYOUT_KEYS}, items, cards,
+                                        code_missing=code_missing)   # old shape: no question needed
         out["evidence"] = out["answer"]["evidence"]
         out["markdown"] = render_markdown(out["answer"], items)
         n = len(out["answer"]["answer"]) + len(out["answer"]["reasoning"]) + len(out["answer"].get("short_answer") or []) + bool(out["answer"].get("chain"))
@@ -2022,7 +2080,7 @@ def answer(con, cfg, question, view="evidence4", speed="fast", vault=None, all_v
                          "cannot_conclude": _checked(_pick(data, "cannot_conclude", "cannot"), items, cards, True),
                          "missing": missing}
         n = sum(len(out["answer"][k]) for k in ("evidence", "can_conclude", "cannot_conclude"))
-    meaningful_missing = [m for m in missing if m not in (SCOPE_NOTE, note)]
+    meaningful_missing = [m for m in missing if m != SCOPE_NOTE and m not in lines]
     if not n and not meaningful_missing:
         out["errors"].append("AI trả lời sai định dạng (không có câu nào đọc được). Bấm tìm lại; nếu lặp lại, "
                              "xem bản thô trong lưu vết.")

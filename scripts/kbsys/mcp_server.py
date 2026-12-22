@@ -94,6 +94,9 @@ TOOLS = [
     {"name": "neural_prepare", "description": "Retrieve the vault network and numbered paper evidence; save a snapshot ticket for checking the answer. "
                                              "session \"new\" opens a research session, a session id adds a round to it (item numbers n are session-wide).",
      "inputSchema": _schema({"vault": {"type": "string"}, "question": {"type": "string"}, "hops": {"type": "integer"},
+                             "queries": {"type": "array", "items": {"type": "string"},
+                                         "description": "1-4 English searches, one per part of the question (as ask_prepare): each part gets its own "
+                                                        "not-found signal (parts[].not_found, RT-05); neural_check names each part not found in Part 4"},
                              "offset": {"type": "integer", "minimum": 0, "description": "next_offset of the previous page (in a session the same question continues by itself)"},
                              "session": {"type": "string", "description": "\"new\" or the id of an open research session"},
                              "index": {"type": "boolean", "description": "needs a session: the round is made and saved as usual, the reply holds one-line entries "
@@ -430,7 +433,7 @@ def call_tool(con, cfg, name, args):
         return neural.read_note(args['vault'], args['path'], args.get('sha256'))
     if name == 'neural_prepare':
         out = neural.prepare(con, cfg, args['vault'], args['question'], args.get('hops', 0), offset=args.get('offset'),
-                             session=args.get('session'), index=bool(args.get('index')))
+                             session=args.get('session'), index=bool(args.get('index')), queries=args.get('queries'))
         neural.mark_decisions_flagged(args['vault'], out.get('decisions') or [])   # AN-19: shown to the client, so not again
         return out
     if name == 'neural_check':
@@ -523,7 +526,7 @@ def call_tool(con, cfg, name, args):
         return view
     if name == "quality_check":
         from . import quality
-        return quality.inspect(args["paper_id"])
+        return quality.inspect(args["paper_id"], con=con)
     if name == "lookup_reference":
         for i, r in enumerate(db.read_jsonl(db.paper_dir(args["paper_id"]) / "references.jsonl"), start=1):
             if (r.get("num") or i) == int(args["number"]):

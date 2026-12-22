@@ -183,7 +183,7 @@ class PrepareBudgetTests(unittest.TestCase):
             mcp_server.call_tool(self.con, config.load(), 'neural_prepare', {'vault': 'one', 'question': 'ROS', 'offset': 7})
         self.assertEqual(search.call_args.args, ('one', 'ROS', 0))
         self.assertEqual(prepare.call_args.args[-1], 0)
-        self.assertEqual(prepare.call_args.kwargs, {'offset': 7, 'session': None, 'index': False})
+        self.assertEqual(prepare.call_args.kwargs, {'offset': 7, 'session': None, 'index': False, 'queries': None})
 
 
     def test_nw12_items_carry_item_type_and_the_paper_note_link(self):

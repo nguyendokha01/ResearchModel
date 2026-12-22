@@ -52,6 +52,15 @@ class NodeProfileTests(unittest.TestCase):
     def build(self, **kwargs):
         return node_profile.build(self.record, "one", ["p"], [self.unit], **kwargs)
 
+    def test_card_statement_keeps_a_source_whose_paper_no_longer_links_the_node(self):
+        """Rule 3: after a relink dropped a paper from a node, its card statements lost that paper's citation and quote."""
+        self.write_paper("q", [{**self.rows[2], "sentence_id": "q:S3"}])
+        ids = lambda papers, wanted: [r.get("sentence_id") or r.get("id") for r in concept_notes._card_refs(
+            {"papers": [{"paper_id": p} for p in papers]}, wanted)]
+        self.assertEqual(ids(["p"], ["p:S3", "q:S3"]), ["p:S3", "q:S3"])
+        self.assertEqual(ids(["p"], ["q:S3"]), ["q:S3"])  # the only source: the statement was hidden
+        self.assertEqual(ids(["p"], ["p:S3", "gone:S3"]), ["p:S3"])  # a paper no longer in the store cites nothing
+
     def protocol(self, dose="15 mg"):
         from kbsys import structure
         task=structure.prepare_protocol("p")
@@ -218,6 +227,24 @@ class NodeProfileTests(unittest.TestCase):
         self.assertEqual(p["source_availability"], "unavailable")
         self.assertEqual(p["results"][0]["source_status"], "unresolved")
         self.assertNotIn("WRONG STORED QUOTE", "\n".join(node_profile.render(self.build(persist=False))))
+
+    def test_refresh_shows_a_node_flag_and_an_unflagged_node_keeps_its_fingerprint(self):
+        from kbsys import flags
+        con = sqlite3.connect(":memory:")
+        con.row_factory = sqlite3.Row
+        con.executescript("CREATE TABLE concept_links(concept_id,paper_id,level,n_sentences,sections,first_sentence_id); CREATE TABLE paper_vaults(paper_id,vault); CREATE TABLE paper_terms(paper_id,term);")
+        con.execute("INSERT INTO concept_links VALUES('eg','p','studied',3,'results','p:S1')")
+        con.execute("INSERT INTO paper_vaults VALUES('p','one')")
+        with patch.object(concepts, "load_registry", return_value=concepts.Registry([self.record])):
+            self.assertEqual(concept_notes.refresh(con, "one", "eg", language="en")["created"], 1)
+            path = config.vault_dir("one") / "Substances/EG.md"
+            plain = path.read_text(encoding="utf-8")
+            self.assertEqual(concept_notes.refresh(con, "one", "eg", language="en")["unchanged"], 1)  # no flags: fingerprint as before
+            with patch.object(flags, "node_lines", return_value={"eg": ["\u2691 ND-04: x"]}):
+                self.assertEqual(concept_notes.refresh(con, "one", "eg", language="en")["updated"], 1)
+            self.assertIn("\u2691 ND-04: x", path.read_text(encoding="utf-8"))
+            self.assertNotIn("\u2691", plain)
+        con.close()
 
     def test_refresh_renders_typed_profile_and_keeps_human_content(self):
         con = sqlite3.connect(":memory:")

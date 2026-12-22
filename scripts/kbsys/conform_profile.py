@@ -653,6 +653,18 @@ def _summary_numbers(paper, reading):
     return {n for n, _ in figure_reading._claim_numbers(summary["text"])} - known  # the product's rule, one copy
 
 
+def reading_problems(paper, reading):
+    """FG-05 on one reading: caption or sentence text it carries, and summary numbers in no cited sentence or panel (a stale
+    reading is not judged). The conform check and figure_reading.submit (before a reading is stored, CT v1.11) both use it."""
+    for key in READING_TEXT_KEYS:
+        if key in reading:
+            yield f"the reading carries {key!r}"
+    if not _text_changed(paper, reading):
+        numbers = sorted(_summary_numbers(paper, reading))
+        if numbers:
+            yield f"summary number(s) {', '.join(numbers)} in no cited sentence or panel"
+
+
 @check("FG-05", "store")
 def reading_never_replaces_the_source(store, submit=figure_reading.submit):
     """Data: a stored reading carries no caption or sentence text of its own, and every number of its summary occurs in a cited
@@ -660,13 +672,7 @@ def reading_never_replaces_the_source(store, submit=figure_reading.submit):
     for paper_id in store.paper_ids:
         paper = store.paper(paper_id)
         for local, reading in _readings(paper):
-            for key in READING_TEXT_KEYS:
-                if key in reading:
-                    yield f"{paper_id}:{local}: the reading carries {key!r}"
-            if not _text_changed(paper, reading):
-                numbers = sorted(_summary_numbers(paper, reading))
-                if numbers:
-                    yield f"{paper_id}:{local}: summary number(s) {', '.join(numbers)} in no cited sentence or panel"
+            yield from (f"{paper_id}:{local}: {problem}" for problem in reading_problems(paper, reading))
     with _figure_world() as (pid, change_crop):
         folder = config.PAPERS_DIR / pid
         names = ("sentences.jsonl", "figures.jsonl", "tables.jsonl", "crops/F1.png")
@@ -693,7 +699,11 @@ NC02_CODES = {"hedge", "hedge_dropped", "attribution", "review_attribution", "A3
 
 
 def _cards(store):
-    """(vault, file name, stored card) of every accepted card, one file at a time."""
+    """(vault, file name, stored card) of every accepted card, one file at a time; a store given `cards=` (flags.card_lines,
+    one card) yields only those."""
+    if getattr(store, "cards", None) is not None:
+        yield from store.cards
+        return
     base = store.root / "node_cards"
     for folder in sorted(p for p in base.iterdir() if p.is_dir()) if base.is_dir() else ():
         for path in sorted(folder.glob("*.json")):

@@ -779,18 +779,29 @@ def search(con, cfg, query, vault=None, all_vaults=False, filters=None, limit=20
             moved = {h["id"] for h in extra}
             rest = [h for h in ranked if h["id"] not in moved]   # a known hit leaves its old place
             ranked = rest[:keep] + extra + rest[keep:]
+    marks = []   # per hit: which keyword groups it holds
     for h in ranked:
         haystack = sentences.fold_search_glyphs(" ".join(x for x in (h.get("statement"), h["text"]) if x))
-        h["matched_terms"] = sum(1 for p in patterns if p.search(haystack))
+        marks.append([bool(p.search(haystack)) for p in patterns])
+        h["matched_terms"] = sum(marks[-1])
 
-    # RT-05: the best item of the whole result (not of the page) must cover enough keyword groups; the hits stay
-    # in the result either way.  A Vietnamese query has no English groups to match: needs_translation says so.
+    # RT-05: over the whole result (not the page), the best item holding the query's most specific group (the one the
+    # fewest hits hold; a group no hit holds only counts as unmatched) must cover enough keyword groups; tied groups:
+    # the lowest coverage. The hits stay in the result either way. A Vietnamese query has no English groups to match:
+    # needs_translation says so.
+    held = [sum(column) for column in zip(*marks)] if marks else []
+    least = min((n for n in held if n), default=0)
+    rare = [i for i, n in enumerate(held) if n and n == least]
+    covered = {i: max(sum(m) for m in marks if m[i]) for i in rare}
+    term = min(rare, key=covered.get) if rare else 0
     out["best_groups_matched"] = max((h["matched_terms"] for h in ranked), default=0)
-    out["not_found"] = not vietnamese and out["best_groups_matched"] / len(groups) < standard.param("RT-05", "min_group_coverage")
+    out["specific_term"], out["specific_groups_matched"] = groups[term][0], covered.get(term, 0)
+    out["not_found"] = not vietnamese and covered.get(term, 0) / len(groups) < standard.param("RT-05", "min_group_coverage")
     if out["not_found"]:
         where = "trong các vault đã tìm" if all_vaults else "trong vault hiện tại"
         out["not_found_message"] = (f"Không tìm thấy {where} (not found in the {'searched vaults' if all_vaults else 'current vault'}): "
-                                    f"mục tốt nhất chỉ khớp {out['best_groups_matched']}/{len(groups)} nhóm từ khóa.")
+                                    f"mục tốt nhất có «{out['specific_term']}» chỉ khớp {out['specific_groups_matched']}/{len(groups)} "
+                                    f"nhóm từ khóa (mục khớp nhiều nhất: {out['best_groups_matched']}/{len(groups)}).")
     out["total"] = len(ranked)
     out["facets"] = _facets(ranked)
     page = ranked[offset: offset + limit]

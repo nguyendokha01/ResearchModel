@@ -7,7 +7,7 @@ IDs, broken text, links, attachments, citations and size, the graph settings and
 RQ reads the queue file `Cần duyệt.md` (`review_digest.NOTE`; found anywhere in the vault, its place is judged by RQ-06 only)
 and runs `review_digest.write` / `review_policy.refresh` on synthetic data in a throw-away project.
 
-Queue file model (docs/PLAN.md "Hàng chờ duyệt"): four `## ` groups numbered 1..4; one `### [Nhóm N] title` section per item
+Queue file model (docs/history/plan/full-2026-10-17.md "Hàng chờ duyệt"): four `## ` groups numbered 1..4; one `### [Nhóm N] title` section per item
 with a quote (`>`), a note link, `**Máy phát hiện:**`, `**Đề xuất:**`, three boxes (Đồng ý / Giữ nguyên / Khác) and a hidden
 key `<!--k:...-->`. The older format (`- [ ] ... <!--k:card:...-->` lines under five sections) is still read: every such line is
 an item that has no group tag and none of the parts above, so it fails RQ-01 and RQ-03 until `review_digest.write` is changed.

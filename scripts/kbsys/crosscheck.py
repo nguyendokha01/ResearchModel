@@ -264,7 +264,7 @@ def validate_report_units(units, report):
                 "current_results": 0, "eligible": sum(u.get("unit_type") in ELIGIBLE for u in units)}
     current = {u.get("unit_id"): u for u in units}
     eligible = sum(u.get("unit_type") in ELIGIBLE for u in units)
-    current_results = 0
+    current_results, checked = 0, set()
     for unit_id, row in results.items():
         if not isinstance(row, dict):
             errors.append(f"{unit_id}: result must be an object")
@@ -283,6 +283,7 @@ def validate_report_units(units, report):
         if unit is None or unit.get("unit_type") not in ELIGIBLE or row["fingerprint"] != _fingerprint(unit):
             continue  # retained stale rows do not apply; the resumable runner may replace them
         current_results += 1
+        checked.add(unit_id)
         unit_flags = [f for f in unit.get("flags", []) if f.get("code") == "V13"]
         verdict = row["verdict"]
         if verdict == "supported":
@@ -302,4 +303,7 @@ def validate_report_units(units, report):
             warnings.append(f"{unit_id}: prior V13 flag retained pending a current matching result")
     if current_results < eligible:
         warnings.append(f"{eligible - current_results} eligible units lack a current V13 result (report may be resumable)")
-    return {"errors": errors, "warnings": warnings, "current_results": current_results, "eligible": eligible}
+    # eligible units with neither a current result nor a retained V13 flag (conform EV-14 flags each of them)
+    pending = [u.get("unit_id") for u in units if u.get("unit_type") in ELIGIBLE and u.get("unit_id") not in checked
+               and not any(f.get("code") == "V13" for f in u.get("flags", []))]
+    return {"errors": errors, "warnings": warnings, "current_results": current_results, "eligible": eligible, "pending": pending}

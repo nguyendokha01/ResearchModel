@@ -24,24 +24,40 @@ Command line, from the root:
 
 ## Layout
 
+Five groups. For daily use you only need group 1.
+
 ```
-1 - Mo trang chinh.bat, 2 - Ket noi AI (MCP).bat   the two files to double-click
-HUONG_DAN.md                     guide for the researcher (Vietnamese)
-AGENTS.md                        the rules every AI session follows
-CHANGELOG.md                     version history (Vietnamese)
-scripts/kb.py, web.py            CLI and local web page
-scripts/kbsys/                   the library (module map: docs/ARCHITECTURE.md)
-tests/                           unit tests (offline, synthetic data, temp stores)
-config/                          ai.yaml, ingest.yaml, system.yaml, standard.yaml, synonyms.yaml, ... (secrets.yaml is git-ignored)
-tools/research_workspace.py      backup before and check after live changes
-docs/                            ARCHITECTURE, CONTRACTS, AGENT_TOOLS, AI_ANALYSIS_GUIDE, STANDARD
-sources/                         inbox/ (new files), active/ (immutable originals), archive/        - not in git
-knowledge_store/                 machine data: papers/<id>/ (truth), library.db, vectors, caches   - not in git
-vaults/                          mother vault; vaults/<topic>/ Obsidian vaults (human layer)         - not in git
-review/                          items awaiting a human decision                                     - not in git
+1. DAILY USE
+   1 - Mo trang chinh.bat         double-click: the local web page
+   2 - Ket noi AI (MCP).bat       double-click: connect an AI app
+   HUONG_DAN.md                   user guide (Vietnamese)
+   vaults/                        Obsidian notes: vaults/<topic>/; your own notes are in Mine/            - not in git
+   output/                        generated answer pages and reports                                      - not in git
+
+2. CODE
+   scripts/                       kb.py (commands), web.py (web page), kbsys/ (the library; module map: docs/ARCHITECTURE.md)
+   tests/                         unit tests (offline, synthetic data, temporary stores)
+   config/                        settings and rules: ai.yaml, standard.yaml, synonyms.yaml ... (secrets.yaml is git-ignored)
+   tools/                         small helpers: backup and check around live changes, web reader, web clipper template
+   requirements.txt               Python packages
+
+3. BUILDING THE PROJECT (rules and design)
+   AGENTS.md                      the rules every AI session follows (CLAUDE.md, where present, only points to it)
+   docs/                          ARCHITECTURE (design), CONTRACTS (formats), AGENT_TOOLS (commands), AI_ANALYSIS_GUIDE, STANDARD
+   .claude/                       skills for Claude sessions
+   CHANGELOG.md                   version history (Vietnamese)
+
+4. RESEARCH DATA (change it only through the software)
+   sources/                       inbox/ (new files), active/ (original PDFs, never changed), archive/    - not in git
+   knowledge_store/               machine data: papers/<id>/ (truth), library.db, vectors, caches         - not in git
+   review/                        items waiting for a human decision                                      - not in git
+   projects/                      vault_registry.json: the list of research vaults (not in a shared copy)
+
+5. OLD AND TEMPORARY (not needed to use or change the software)
+   runtime/                       logs, backups, measurements; runtime/retired/ = finished work           - not in git
 ```
 
-Back up `sources/`, `knowledge_store/`, `vaults/`, `review/` separately: git excludes them.
+Git excludes the folders marked "not in git": back up `sources/`, `knowledge_store/`, `vaults/`, `review/` separately.
 
 ## Where to read next
 

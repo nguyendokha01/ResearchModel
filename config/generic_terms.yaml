@@ -13,3 +13,28 @@ generic_terms:
   - Statistical analysis
   - Statistical significance
   - Quality control
+
+# Reagent and antibody names whose organism word is a material, not the study's organism (ND-04, EV-17; CT.c 2026-12-15).
+# Inside one of these phrases an organism word is never a species value (EV-17 fill, species labels), a species link, or a
+# node of its own (a paper term that its paper uses only inside such a phrase: Bovine of "fetal bovine serum", Horse of
+# "horse serum"). Matched case-insensitively as whole words. Keep the list small and explicit: "bovine embryos" stays a
+# species. Researcher may edit; nodes follow at the next link-concepts (`link-concepts --dry-run` lists what would change).
+reagent_phrases:
+  - fetal bovine serum
+  - foetal bovine serum
+  - fetus bovine serum
+  - fetal calf serum
+  - foetal calf serum
+  - bovine serum albumin
+  - human serum albumin
+  - human chorionic gonadotropin
+  - human recombinant
+  - goat anti
+  - rabbit anti
+  - mouse anti
+  - donkey anti
+  - horse serum
+  - fbs
+  - bsa
+  - hsa
+  - hcg

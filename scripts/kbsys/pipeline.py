@@ -91,7 +91,7 @@ def run(con, cfg, vault, step, say=print, limit=None, structured_ai=False, struc
                         path = Path(source['path'])
                         base.append(path if path.is_absolute() else config.ROOT / path)
                 if step == 'quality':
-                    operation = lambda pid=pid, folder=folder: _quality(quality, pid, folder)
+                    operation = lambda pid=pid, folder=folder: _quality(quality, pid, folder, con)
                     outputs = [folder / 'analysis_quality.json']
                 elif step == 'structure':
                     base += [folder / name for name in ('evidence.jsonl', 'analysis.json', 'section_profile.json', 'protocol_profile.json', 'media_regions.json', 'media_manifest.json')]
@@ -204,8 +204,8 @@ def _vector_outputs(vectors, pids):
         outputs.append(vectors.EMB_DIR / '.missing-matrix')
     return outputs
 
-def _quality(module, pid, folder):
-    report = module.inspect(pid)
+def _quality(module, pid, folder, con=None):
+    report = module.inspect(pid, con=con)
     workflow.atomic_json(folder / 'analysis_quality.json', report)
     if not report.get('ready_for_analysis'):
         return {'waiting': True, **report}

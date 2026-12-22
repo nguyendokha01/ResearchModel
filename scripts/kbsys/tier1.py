@@ -21,7 +21,7 @@ from pathlib import Path
 
 import pymupdf
 
-from . import concepts, config, db, extract, objects, references, renumber, sentences
+from . import concepts, config, db, extract, objects, references, renumber, sentences, standard
 
 EXTRACTION_VERSION = 3
 
@@ -114,7 +114,8 @@ def build(con, paper_id, cfg=None, ex=None, pdf_path=None, before=None, history=
         "tier1": {"built_at": config.now(), "from": "pdf" if ex is not None else "passages_only",
                   "sentences": len(sents), "references": len(refs), "figures": len(figures),
                   "tables": len(tables), "citation_counts": ctx.styles,
-                  "retained_object_sources": retained_sources},
+                  "retained_object_sources": retained_sources,
+                  "standard_version": standard.load()["version"]},  # a split under v1.11 gates (quality.SPLIT_GATE)
         "updated_at": config.now(),
     })
     meta.setdefault("supplements", [])
@@ -130,7 +131,7 @@ def build(con, paper_id, cfg=None, ex=None, pdf_path=None, before=None, history=
     db.write_json(folder / "metadata.json", meta)
     LAST_RELINK[paper_id] = concepts.relink_paper(con, paper_id, before_terms, before_concepts)  # read by kb.py reextract
     from . import quality
-    db.write_json(folder / "analysis_quality.json", quality.inspect(paper_id))
+    db.write_json(folder / "analysis_quality.json", quality.inspect(paper_id, con=con))
     return meta["tier1"]
 
 

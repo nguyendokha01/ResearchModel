@@ -60,6 +60,18 @@ class Edges(unittest.TestCase):
             store = cases.nd02(Path(tmp), True, 1)  # merged, but only 1 of the 2 AMI sentences linked
             self.assertTrue(any("2 sentences use 'AMI'" in v for v in found("ND-02", store, cases.ami_pairs)))
 
+    def test_a_lower_case_word_is_not_counted_as_a_mixed_case_acronym(self):  # "same" is not "SAMe" (paper_aliases off)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "s"
+            cases.put(root / "papers" / "pa" / "structure.json",
+                      '{"abbreviations": [{"short": "SAMe", "definitions": [{"text": "S-adenosylmethionine"}]}]}')
+            rows = cg._sentence_rows("pa", ["S-adenosylmethionine (SAMe) was added.", "The same dose was used.", "Same group again."])
+            cases.put(root / "papers" / "pa" / "sentences.jsonl", "".join(cases.json.dumps(r) + "\n" for r in rows))
+            node = cases.record("S-adenosylmethionine", synonyms=["SAMe"])
+            con = cases.mem_db(links=[(node["concept_id"], "pa", "studied", 1, '["results"]', "pa:S0001")])
+            store = cases.Store(con=con, root=root, concepts=[node], paper_ids=["pa"])
+            self.assertEqual([v for v in found("ND-02", store, cases.ami_pairs) if not v.startswith("probe")], [])
+
     def test_default_pairs_pass_the_abbreviation_probe(self):
         self.assertEqual(found("ND-02", cases.Store(concepts=[], paper_ids=[])), [])
 

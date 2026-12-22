@@ -9,7 +9,7 @@ from pathlib import Path
 
 import yaml
 
-from . import answer, concepts, config, db, find, notes, relations, presentation, structure, node_profile, vault_layout
+from . import answer, concepts, config, conform, db, find, flags, notes, relations, presentation, structure, node_profile, vault_layout
 from . import sentences as sentence_utils
 
 try:
@@ -542,13 +542,20 @@ def _linked_rows(paper_id):
     return sentence_utils.cached_linked_rows(db.read_jsonl(path), path)
 
 
+def _cited_unlinked(profile, sentence_ids):
+    """Stored papers these card sentence ids cite that no longer link the node (a relink dropped them): they still source
+    the statement (rule 3)."""
+    linked = {paper["paper_id"] for paper in profile.get("papers", [])}
+    cited = {str(sid).rsplit(":", 1)[0] for sid in sentence_ids if ":" in str(sid)}
+    return sorted(pid for pid in cited - linked if (db.paper_dir(pid) / "metadata.json").is_file())
+
+
 def _card_refs(profile, sentence_ids):
     wanted = {str(x) for x in sentence_ids or []}
     if not wanted:
         return []
     found = []
-    for paper in profile.get("papers", []):
-        pid = paper["paper_id"]
+    for pid in [paper["paper_id"] for paper in profile.get("papers", [])] + _cited_unlinked(profile, wanted):
         meta = db.read_json(db.paper_dir(pid) / "metadata.json", {}) or {}
         meta["_references"] = {r["num"]: r for r in db.read_jsonl(db.paper_dir(pid) / "references.jsonl")
                                 if r.get("num") is not None}
@@ -580,7 +587,7 @@ def _statement_rows(profile, card, fields=()):
 
 
 def _cite_bare_ids(text, refs):
-    """VN-03: a sentence id of this statement's own sources written in AI card text ("Ko's compaction (S0127)") shows as
+    """VN-03: a sentence id of this statement's own sources written in AI card text ("Doe's result (S0012)") shows as
     that sentence's citation label; the card on disk stays unchanged."""
     by_id = {}
     for ref in refs:
@@ -605,7 +612,7 @@ def _render_card_statement(row, profile, refs=None, quote_ids=None):
     hedge = _node_hedge(source_text)
     qualifier = hedge + " · " if hedge else ""
     line = f"- {qualifier}{_cite_bare_ids(row['text'], refs)} ({_compact_refs(refs)})"
-    out = [line]
+    out = [line] + [f"  {flag}" for flag in ((profile.get("flags") or {}).get("statements") or {}).get(row["text"], ())]
     for ref in refs:
         if quote_ids is None or _ref_sid(ref) in quote_ids:
             out.extend(node_profile._quote(ref, _ref_cite(ref)))
@@ -1007,6 +1014,10 @@ def _typed_sections(record, profile, registry, units=(), links=None, synthesis=(
             out += [f"## {heading}", "", *lines]
             if lines[-1].strip():
                 out.append("")
+    flagged = profile.get("flags") or {}  # v1.11 flags (CT.1 point 3); a statement not shown above keeps its flag here
+    shown = "\n".join(out)
+    out[0:0] = flags.callout([*flagged.get("node", ()), *(line for lines in (flagged.get("statements") or {}).values()
+                                                         for line in lines if line not in shown)])
     first = next((i for i, line in enumerate(out) if line.startswith("## ")), None)
     cited = {sid for row in _card_statements(card) for sid in row.get("sentence_ids") or ()}
     if first is not None and card.get("card_check") == "passed" and cited:   # NC-04: shown card says it was checked
@@ -1055,7 +1066,8 @@ def _model_config():
 
 
 def _strip_reagents(text, hosts):
-    """Remove antibody/serum wording whose animal is only the reagent host."""
+    """Remove antibody/serum wording whose animal is only the reagent host (and the shared reagent phrases)."""
+    text = presentation.mask_reagents(text)
     h = "(?:%s)s?" % "|".join(sorted(map(re.escape, hosts), key=len, reverse=True)) if hosts else "(?!)"
     ab = r"(?:\s+(?:IgG|IgM|IgY|IgA|antibod(?:y|ies)|secondary|conjugated))*"
     patterns = (
@@ -1726,6 +1738,11 @@ def refresh(con, vault, *args, **kwargs):
         return _refresh(con, vault, *args, **kwargs)
 
 
+def note_path(vault, record):
+    """The node note of a registry record in a vault."""
+    return config.vault_dir(vault) / notes.TERM_FOLDERS[concepts.TYPE_KEYS[record["type"]]] / f"{notes.safe_filename(record['name'])}.md"
+
+
 def _refresh(con, vault, concept_id=None, allow_ai=False, language=None, revalidate=False, concept_ids=None):
     """`revalidate`: stale syntheses whose every sentence still passes A1–A6 against the current evidence
     become `done` again (use when only structured fields such as intervention/model were added).
@@ -1749,11 +1766,12 @@ def _refresh(con, vault, concept_id=None, allow_ai=False, language=None, revalid
     written = set()  # (folder, lower-case name) of every concept linked in this vault
     conflict_ids = node_profile._vault_conflict_ids(vault)
     result_index = vault_result_back_links(vault)
+    store = conform.Store(con)
+    node_flags = flags.node_lines(store)
     for record in records:
         concept_ids, links, units = _collect(con, record, registry, vault)
-        folder = notes.TERM_FOLDERS[concepts.TYPE_KEYS[record["type"]]]
-        name = notes.safe_filename(record["name"])
-        path = config.vault_dir(vault) / folder / f"{name}.md"
+        path = note_path(vault, record)
+        folder, name = path.parent.name, path.stem
         old_text = path.read_text(encoding="utf-8") if path.exists() else ""
         if not links:
             totals["no_evidence"] += 1
@@ -1774,6 +1792,8 @@ def _refresh(con, vault, concept_id=None, allow_ai=False, language=None, revalid
             totals["protected"] += 1
             continue
         profile = node_profile.build(record, vault, links, units, con=con)
+        card_flags = flags.card_lines(store, vault, record["concept_id"])
+        profile["flags"] = {"node": node_flags.get(record["concept_id"], []) + card_flags.pop(None, []), "statements": card_flags}
         # Machine markers may sit inside folded callouts (D3.79); read them without "> " prefixes.
         old_text = re.sub(r"(?m)^(?:> ?)+", "", old_text) if old_text else old_text
         old_fp = FINGERPRINT.search(old_text) if path.exists() else None
@@ -1832,9 +1852,13 @@ def _refresh(con, vault, concept_id=None, allow_ai=False, language=None, revalid
         if units and synthesis_state["status"] == "pending":
             totals["synthesis_pending"] += 1
         result_links = result_index.get(name.casefold(), [])
+        cited_unlinked = _cited_unlinked(profile, [sid for row in _card_statements(profile.get("card") or {})
+                                                   for sid in row.get("sentence_ids") or []])
         fingerprint = _fingerprint(record, concept_ids, links, units, {"gaps": gaps, "conflicts": _conflict_signature(units),
                                    "node_profile": profile["source_sha256"], "conflict_notes": conflict_ids,
-                                   "result_notes": result_links},
+                                   "result_notes": result_links,
+                                   **({"flags": profile["flags"]} if profile["flags"]["node"] or profile["flags"]["statements"] else {}),
+                                   **({"cited_unlinked": cited_unlinked} if cited_unlinked else {})},
                                    synthesis_state, synthesis, questions)
         # The stored payload belongs to the provider/model that wrote the synthesis (or would write it),
         # so switching providers later does not make a checked synthesis look stale.

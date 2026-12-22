@@ -196,13 +196,56 @@ def invalidate_registry(con=None):
         _REGISTRY_CACHE.pop(id(con), None)
 
 
-def _raw_terms(con):
+def rules(overrides=None):
+    """The CT registry rules, read from config/standard.yaml (ND-02 `paper_aliases`, ND-03 `fold_variants`, ND-04
+    `drop_reagent_fragments`): off until the researcher approves what they change (`link-concepts --dry-run` lists it);
+    `overrides` forces some ({rule: True})."""
+    return {"paper_aliases": standard.param("ND-02", "paper_aliases"), "fold_variants": standard.param("ND-03", "fold_variants"),
+            "drop_reagent_fragments": standard.param("ND-04", "drop_reagent_fragments"), **(overrides or {})}
+
+
+def _fold_term(term, folds):
+    """ND-03 `fold_variants`: `term` with its possessive suffix dropped and every spelling of config/registry_folds.yaml `words`
+    read as its word (Tukey's post-hoc test -> Tukey post-hoc test; χ² test -> chi square test)."""
+    if suffixes := folds.get("possessive_suffixes"):
+        term = re.sub(r"(?<=\w)(?:%s)(?!\w)" % "|".join(re.escape(s) for s in suffixes), "", term)
+    for word, forms in (folds.get("words") or {}).items():
+        if forms:
+            term = re.sub(r"(?<!\w)(?:%s)(?!\w)" % "|".join(re.escape(f) for f in sorted(forms, key=len, reverse=True)), lambda _: word, term, flags=re.I)
+    return term
+
+
+def _raw_terms(con, overrides=None):
     seen = []
     if con is not None:
         for row in con.execute("SELECT term_type, term FROM paper_terms ORDER BY rowid"):
             if row["term_type"] in TERM_KEYS and row["term"]:
                 seen.append((row["term_type"], _clean(row["term"])))
+        if rules(overrides)["drop_reagent_fragments"]:
+            fragments = _reagent_fragments(con, {term for _, term in seen})
+            seen = [(kind, term) for kind, term in seen if term not in fragments]
     return seen
+
+
+def _reagent_fragments(con, terms):
+    """ND-04: the terms that are a part of a reagent phrase (config/generic_terms.yaml `reagent_phrases`: Bovine of "fetal
+    bovine serum", Horse of "horse serum") and that the library writes only inside such phrases: they make no node. A term
+    written elsewhere too ("horse sperm", "horses"), a whole phrase (FBS) and a researcher-confirmed node stay."""
+    confirmed = {k for k, r in _previous_concept_records().items() if r.get("status") == "human_confirmed"}
+    out = set()
+    for term in sorted(terms):
+        variants = spelling_variants(term)  # every spelling counts as a use; a part of a phrase picks the term
+        if _key(term) in confirmed or not any(v.casefold() != p and re.search(r"(?<!\w)%s(?!\w)" % re.escape(v.casefold()), p)
+                                              for v in variants for p in presentation.SPECIES_REAGENT_PHRASES):
+            continue
+        patterns = [_regex(v) for v in variants]
+        rows = con.execute("SELECT text FROM sentences WHERE section != 'references' AND text LIKE ?",
+                           (f"%{min(variants, key=len)}%",)).fetchall()
+        hits = [(m, spans) for (text,) in rows for spans in [presentation.species_reagent_spans(text)]
+                for p in patterns for m in p.finditer(text or "")]
+        if hits and all(any(s <= m.start() and m.end() <= e for s, e in spans) for m, spans in hits):
+            out.add(term)
+    return out
 
 
 def _text_spelling_counts(con, variants):
@@ -263,11 +306,9 @@ def _initialism(short, expansion):
     return all(c in rest for c in s)
 
 
-def abbreviation_pairs(known_keys):
-    """(short key, expansion key) pairs that a paper itself defines (structure.json abbreviations) and that
-    are both already registry terms: an acronym and its expansion in the same paper are one concept."""
-    candidates = set()
-    defined = defaultdict(set)  # short key -> every expansion key any paper gives it (known to the registry or not)
+def paper_definitions():
+    """(short, expansion) as written, of every "Full name (ABBR)" a paper defines (structure.json abbreviations)."""
+    out = []
     for path in sorted(config.PAPERS_DIR.glob("*/structure.json")):
         try:
             abbreviations = (db.read_json(path, {}) or {}).get("abbreviations") or []
@@ -275,19 +316,36 @@ def abbreviation_pairs(known_keys):
             continue
         for row in abbreviations:
             short = _clean(row.get("short"))
-            if _key(short) not in known_keys:
-                continue
-            for definition in row.get("definitions") or []:
-                text = _clean(definition.get("text"))
-                if not text:
-                    continue
-                defined[_key(short)].add(_key(text))
-                if _key(text) in known_keys and _key(text) != _key(short) and _initialism(short, text):
-                    candidates.add((_key(short), _key(text)))
+            out += [(short, text) for d in row.get("definitions") or [] if (text := _clean(d.get("text")))]
+    return out
+
+
+def _word_heads(text):
+    """The first ND-02 `word_head_len` letters of each word: expansions that differ only in word endings (fertilized ~ fertilization) agree."""
+    n = standard.param("ND-02", "word_head_len")
+    return tuple(w[:n] for w in re.findall(r"[a-z0-9]+", text.lower()))
+
+
+def abbreviation_pairs(known_keys, loose=None, definitions=None):
+    """(short key, expansion key) pairs that a paper itself defines (structure.json abbreviations) and that
+    are both already registry terms: an acronym and its expansion in the same paper are one concept.
+    `loose` (default: ND-02 `paper_aliases`, CT.c): expansions with the same word heads count as one expansion."""
+    loose = rules()["paper_aliases"] if loose is None else loose
+    candidates = defaultdict(set)  # (short key, expansion key) -> its expansions as written
+    defined = defaultdict(set)  # short key -> every expansion any paper gives it (known to the registry or not)
+    for short, text in paper_definitions() if definitions is None else definitions:
+        if _key(short) not in known_keys:
+            continue
+        defined[_key(short)].add(text)
+        if _key(text) in known_keys and _key(text) != _key(short) and _initialism(short, text):
+            candidates[(_key(short), _key(text))].add(text)
+
     # CPA = cryoprotective agent in one paper, cyclophosphamide in another: merge only when every paper that
     # defines the acronym gives this expansion (spelling variants such as fertilisation/fertilization count as equal).
-    return sorted(pair for pair in candidates
-                  if all(difflib.SequenceMatcher(None, other, pair[1]).ratio() >= 0.9 for other in defined[pair[0]]))
+    def agrees(other, pair):
+        return difflib.SequenceMatcher(None, _key(other), pair[1]).ratio() >= 0.9 or (
+            loose and _word_heads(other) in {_word_heads(t) for t in candidates[pair]})
+    return sorted(pair for pair in candidates if all(agrees(other, pair) for other in defined[pair[0]]))
 
 
 def generic_keys():
@@ -301,16 +359,17 @@ def generic_keys():
     return {_key(term) for term in (data or {}).get("generic_terms") or [] if isinstance(term, str)} | node_decisions.keys("not_a_node")
 
 
-def build_registry(con=None):
-    """Build one canonical record per term, applying the approved type priority."""
-    cache_key = id(con) if con is not None else None
+def build_registry(con=None, overrides=None):
+    """Build one canonical record per term, applying the approved type priority. `overrides`: CT.c rules to force (the
+    dry run); such a build is never cached."""
+    cache_key = id(con) if con is not None and overrides is None else None
     if cache_key is not None and cache_key in _REGISTRY_CACHE:
         cached_con, cached_registry = _REGISTRY_CACHE[cache_key]
         if cached_con is con:
             return cached_registry
     # a node the researcher confirmed stays, even if its name is on the generic list
     generic = generic_keys() - {k for k, r in _previous_concept_records().items() if r.get("status") == "human_confirmed"}
-    raw = [(kind, term) for kind, term in _raw_terms(con) if _key(term) not in generic]
+    raw = [(kind, term) for kind, term in _raw_terms(con, overrides) if _key(term) not in generic]
     adds, types = node_decisions.by_key("add"), node_decisions.by_key("type")
     if bad := [k for k, r in [*adds.items(), *types.items()] if r.get("value") not in TYPE_KEYS]:
         raise ValueError(f"node_decisions.jsonl: add/type rows without a valid node type: {bad}")  # never into concepts.jsonl
@@ -318,6 +377,8 @@ def build_registry(con=None):
     raw += [(TYPE_KEYS[r["value"]], r["name"]) for k, r in adds.items() if k not in generic and k not in have]  # a decided node joins like a term
     decided = {**adds, **types}
     groups = synonym_groups()
+    if rules(overrides)["paper_aliases"]:  # ND-02: groups no paper defines (GSH-Px = GPx) merge nodes, so they wait for the switch
+        groups += synonym_groups({"synonyms": (config.load().get("registry_folds") or {}).get("paper_alias_groups") or []})
     parent = {}
 
     def find(x):
@@ -340,9 +401,20 @@ def build_registry(con=None):
             find(key)
         for key in keys[1:]:
             union(keys[0], key)
+    if rules(overrides)["fold_variants"]:  # ND-03: a spelling joins its plain form only when that form is a term too; no key changes
+        folds = config.load().get("registry_folds") or {}
+        for term in sorted({t for _, t in raw}):
+            if (plain := _key(_fold_term(term, folds))) in parent and plain != _key(term):
+                union(plain, _key(term))
+    spelled = defaultdict(set)  # root -> the spellings papers give a merged pair (ND-02 paper_aliases)
     if con is not None:
-        for short_key, long_key in abbreviation_pairs(set(parent)):
+        loose, definitions = rules(overrides)["paper_aliases"], paper_definitions()
+        pairs = abbreviation_pairs(set(parent), loose, definitions)
+        for short_key, long_key in pairs:
             union(short_key, long_key)
+        for short, text in definitions if loose else ():
+            if (_key(short), _key(text)) in pairs:
+                spelled[find(_key(short))].update((short, text))
 
     members = defaultdict(list)
     for term_type, term in raw:
@@ -400,6 +472,8 @@ def build_registry(con=None):
         # A synonym kept from an older registry must still belong to this concept (beta-tubulin was once
         # a synonym of Tubulin; it is now its own child concept).
         all_values.update(v for v in previous.get("synonyms") or [] if human_confirmed or _key(v) == root)
+        seen_case = {v.casefold() for v in all_values} | {name.casefold()}  # a case variant is matched already (not SAMe vs SAM-e)
+        all_values.update(s for s in spelled.get(root, ()) if s.casefold() not in seen_case)
         all_values.discard(name)
         if _case_sensitive(name):  # ITS: "Its"/"its" are the English pronoun, never a spelling of the acronym
             all_values = {v for v in all_values if v.casefold() != name.casefold()}
@@ -433,6 +507,35 @@ def build_registry(con=None):
     if cache_key is not None:
         _REGISTRY_CACHE[cache_key] = (con, registry)
     return registry
+
+
+DRY_RUN_RULES = {"paper_aliases": True, "fold_variants": True, "drop_reagent_fragments": True}
+
+
+def dry_run(con, overrides=None):
+    """What `link-concepts` would change in the registry, written nowhere: built with the CT registry rules on (or `overrides`)
+    and compared with concepts.jsonl. `merged`: nodes that become one; `dropped`: nodes that are gone; `changed`: a kept
+    node whose name or type changes; `spellings_added`: variants a kept node gains (they widen its links)."""
+    overrides = overrides or DRY_RUN_RULES
+    old = list(db.read_jsonl(config.STORE / "concepts.jsonl"))
+    new = build_registry(con, overrides)
+    into, dropped, changed, added = defaultdict(list), [], [], []
+    label = lambda r: f"{r['concept_id']} ({r['name']}, {r['type']})"
+    for record in old:
+        hit = new.lookup(record["name"])
+        if not hit:
+            dropped.append(label(record))
+            continue
+        into[hit["concept_id"]].append(record)
+        if hit["concept_id"] == record["concept_id"]:
+            if (hit["name"], hit["type"]) != (record["name"], record["type"]):
+                changed.append(f"{label(record)} -> {hit['name']}, {hit['type']}")
+            if more := sorted(set(hit.get("synonyms") or ()) - set(record.get("synonyms") or ()) - {record["name"]}):
+                added.append(f"{label(record)}: {', '.join(more)}")
+    merged = [f"{label(new.by_id[cid])} <- " + " + ".join(label(r) for r in rows) for cid, rows in sorted(into.items()) if len(rows) > 1]
+    return {"rules": rules(overrides), "nodes_now": len(old),
+            "nodes_after": len(new.records), "merged": merged, "dropped": dropped, "changed": changed, "spellings_added": added,
+            "written": "nothing (dry run): to apply, set the rules true in config/standard.yaml, then kb.py link-concepts"}
 
 
 def config_parent_ids(records, cfg=None):
@@ -638,7 +741,8 @@ def _regex(variant, case_sensitive=False):
 
 
 def _case_sensitive(name):
-    return bool(re.fullmatch(r"(?:[A-Z][A-Z0-9]{1,}|[A-Z]{2,}\d+|[a-z]+[A-Z][A-Za-z0-9]*)", name))
+    closing_small = r"|[A-Z]{2,}[a-z]" if rules()["paper_aliases"] else ""  # SAMe (CT.c, ND-02 `paper_aliases`; PBMCs, RNAi too)
+    return bool(re.fullmatch(r"(?:[A-Z][A-Z0-9]{1,}|[A-Z]{2,}\d+" + closing_small + r"|[a-z]+[A-Z][A-Za-z0-9]*)", name))
 
 
 def _read_sentences(paper_id):

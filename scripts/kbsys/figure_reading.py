@@ -382,6 +382,11 @@ def _store(paper_id, prepared, reply, analyst):
             "mention_sentence_ids": [row["sentence_id"] for row in prepared["mention_sentences"]],
         },
     }
+    from . import conform, conform_profile, standard  # late: conform_profile imports this module
+    if standard.blocks("FG-05"):  # CT v1.11: the conform rule runs before the reading is stored
+        problems = list(conform_profile.reading_problems(conform.Paper(prepared["paper_id"], _folder(paper_id)), report))
+        if problems:
+            raise ValueError("FG-05: " + "; ".join(problems))
     workflow.atomic_json(_reading_path(paper_id, prepared["object_id"]), report)
     return {"ok": True, **report}
 

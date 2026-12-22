@@ -79,11 +79,22 @@ class SpeciesTests(unittest.TestCase):
         got = evidence_fill.fill_fields({"unit_type": "result"}, rows, {"title": "Embryos", "abstract": "In sheep embryos."})
         self.assertEqual(got["species"], {"value": "ovine", "source": "paper:abstract"})
 
+    def test_methods_species_when_sentences_title_and_abstract_name_none(self):  # CT.c, new submissions only
+        rows = [sent(1, "Cells were treated.")]
+        got = lambda methods, title="Embryos": evidence_fill.fill_fields({"unit_type": "result"}, rows, {"title": title}, methods)
+        self.assertEqual(got(["Female mice were superovulated."])["species"], {"value": "mouse", "source": "paper:methods"})
+        self.assertNotIn("species", got(["Mice and rats were used."]))
+        self.assertNotIn("species", got(["Sections were blocked with goat anti-rabbit IgG in horse serum."]))  # reagents
+        self.assertEqual(got(["Mice were used."], "Bovine embryos")["species"]["source"], "paper:title")  # the title first
+        self.assertNotIn("species", got(["Mice were used."], "Mouse and rat embryos"))  # the paper names two: unsure
+        self.assertNotIn("species", got([]))  # a stored unit (recheck, fill-evidence-fields) gets no Methods
+
     def test_a_graft_or_a_reagent_is_not_the_species_of_the_study(self):
         graft = [T("Integration of GFP+ human Muse cells was recognized in the cortex.")]
         self.assertNotIn("species", fill(graft, "Muse cells in a rat stroke model"))  # title names another species too
         self.assertEqual(fill(graft, "Human Muse cells")["species"]["value"], "human")
-        for text in ("Goat anti-mouse IgG was used.", "A rabbit polyclonal antibody was used.", "Mouse monoclonal anti-H3 was used."):
+        for text in ("Goat anti-mouse IgG was used.", "A rabbit polyclonal antibody was used.", "Mouse monoclonal anti-H3 was used.",
+                     "Oocytes were matured with human chorionic gonadotropin."):  # config reagent_phrases (CT.c)
             self.assertNotIn("species", fill([T(text)]), text)
 
     def test_ai_value_and_non_result_units_are_kept(self):
@@ -108,6 +119,21 @@ SENTS = [sent(1, "Survival increased in treated mouse embryos."), sent(2, "Cells
 
 
 class ValidateTests(unittest.TestCase):
+    def test_not_applicable_species_is_no_v3_flag_unless_the_source_names_one(self):
+        plain = [sent(1, "Survival increased in treated embryos.")]
+        stored, flags, _, errors, _ = check({"statement": "Survival increased in treated embryos.",
+                                             "model": {"species": "not applicable"}}, plain)
+        self.assertEqual((stored["model"]["species"], [f for f in flags if f[0] == "V3"], errors), ("not applicable", [], []))
+        _, flags, _, _, _ = check({"model": {"species": "Not applicable"}}, SENTS)  # the cited sentence names mice
+        self.assertEqual([f[1] for f in flags if f[0] == "V3"], ["species 'Not applicable' but the source names ['mouse']: state that species"])
+
+    def test_the_ev17_message_names_the_not_applicable_value(self):
+        units = [{"unit_id": "p:E0001", "unit_type": "result", "model": {}, "outcome": {"direction": "increase"}}]
+        got = conform_evidence.results_state_direction_and_species(Paper("p", units=units))
+        self.assertIn("or 'not applicable' for a paper not done on organisms", next(iter(got)))
+        units[0]["model"]["species"] = "not applicable"
+        self.assertEqual(list(conform_evidence.results_state_direction_and_species(Paper("p", units=units))), [])
+
     def test_validate_time_fill_records_provenance_and_does_not_flag(self):
         stored, flags, normalized, errors, raw = check({}, SENTS)
         self.assertEqual(stored["outcome"]["direction"], "increase")

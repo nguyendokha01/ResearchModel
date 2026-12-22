@@ -548,8 +548,11 @@ def render_figures_and_tables(meta, vault=None):
     copied = copy_crops(vault, paper_id, bundles) if vault else {"entries": [], "paths": {}}
     entry_by_id = {str(row.get("object_id")): row for row in copied["entries"]}
     out = ["", f"## {notes.PAPER_FIGURES_HEADING}", ""]
+    from . import flags
+    flag_lines = {k: flags.lines(paper_id, k) for k in flags.keys(paper_id) if k.rsplit(":", 1)[-1][:1] in ("F", "T")}
     if not bundles:
-        return out + ["No source-linked media inventory available; verify the original source."]
+        out += ["No source-linked media inventory available; verify the original source."]
+        return out + ["", *(line for lines in flag_lines.values() for line in lines)] if flag_lines else out
     formula_bundles = [bundle for bundle in bundles if bundle.get("kind") == "formula"]
     ordinary_bundles = [bundle for bundle in bundles if bundle.get("kind") != "formula"]
     for bundle in ordinary_bundles:
@@ -588,6 +591,8 @@ def render_figures_and_tables(meta, vault=None):
         flag = presentation.cite_ids(figure_reading.warning(loaded), meta, rows, page_only=True)
         if flag:  # researcher 13/10: keep the object, label the mismatch everywhere
             out += ["", f"> [!warning] {flag}"]
+        if flag_lines.get(oid):  # v1.11 flags of this object (CT.1 point 3)
+            out += ["", *flag_lines.pop(oid)]
         if loc.get("source") == "main":
             source_pdf = next((row.get("path") for row in meta.get("source_files") or []
                               if row.get("role") == "main" and row.get("path")), None)
@@ -597,6 +602,8 @@ def render_figures_and_tables(meta, vault=None):
                     path = config.ROOT / path
                 out.append(f"[Open source page]({path.resolve().as_uri()}#page={loc['page']})")
         out.append("")
+    if flag_lines:  # a figure or table record without a rendered entry (no media bundle)
+        out += [*(line for lines in flag_lines.values() for line in lines), ""]
     if formula_bundles:
         out += [f"### Formulas ({len(formula_bundles)})", ""]
         for bundle in formula_bundles:
@@ -815,6 +822,8 @@ def _result_body(unit, meta, vault, media_by_id, claim_links=(), conflict_links=
     statement = " ".join(str(unit.get("statement") or "").split())
     if statement:
         out += ["## Finding", "", statement, ""]
+    from . import flags
+    out += flags.callout(flags.lines(pid, unit.get("unit_id")))  # v1.11 flags of this unit (CT.1 point 3)
     species, stage = _model_values(unit)
     context = [("Species", ", ".join(map(str, species))), ("Stage", ", ".join(map(str, stage))),
                ("Method", ", ".join(map(str, _list(outcome.get("method"))))),

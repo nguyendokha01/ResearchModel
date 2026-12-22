@@ -6,8 +6,10 @@ import zipfile
 from pathlib import Path
 from unittest import mock
 
+import yaml
+
 from . import test_core as fixtures
-from kbsys import config, db, package
+from kbsys import config, conform_network, db, package
 
 
 class ReleaseTests(unittest.TestCase):
@@ -99,6 +101,35 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn("No invention.", out)
         self.assertNotIn("private dev rules", out)  # the dev section is the last one in AGENTS.md
         self.assertNotIn("docs/DECISIONS.md", package.PRIVATE_DOC_LINE.sub("", "keep\nsee docs/DECISIONS.md\n"))
+
+    def test_history_docs_never_ship(self):
+        """docs/history/ (2026-12-22) holds old plans, status and decisions that quote papers."""
+        old = {"docs/history/PLAN.md", "docs/history/plan/G7.md", "docs/history/AUDIT_2026-10-16.md"}
+        for name in old:
+            self.put(name, "quotes a sentence of a paper\n")
+        self.put("docs/AGENT_TOOLS.md", "public tool guide\n")
+        self.put("README.md", "Start here.\nOld plans: `docs/history/`\n")
+        with tempfile.TemporaryDirectory() as temp:
+            built = package.build(Path(temp) / "kb.zip", with_models=False)
+            with zipfile.ZipFile(built["zip"]) as z:
+                self.assertFalse(old & set(z.namelist()))
+            dest = Path(temp) / "release"
+            package.release(dest)
+            shipped = set((dest / ".release_files").read_text(encoding="utf-8").split())
+            self.assertIn("docs/AGENT_TOOLS.md", shipped)
+            self.assertFalse(old & shipped)
+            self.assertEqual((dest / "README.md").read_text(encoding="utf-8"), "Start here.\n")
+        self.assertEqual(len(conform_network._private_shipped(old, "", Path("."))), len(old))  # SF-05 sees them on its own
+
+    def test_every_skill_header_is_yaml_with_name_and_description(self):
+        """An unquoted `: ` in a description breaks the header for a strict reader (3 skills, 2026-12-22)."""
+        files = sorted((Path(__file__).resolve().parents[1] / ".claude/skills").glob("*/SKILL.md"))
+        self.assertTrue(files)
+        for path in files:
+            with self.subTest(path.parent.name):
+                head = yaml.safe_load(path.read_text(encoding="utf-8").split("---\n", 2)[1])
+                self.assertEqual(head["name"], path.parent.name)
+                self.assertTrue(head["description"])
 
     def test_release_ships_the_domain_profiles(self):
         for name in ("biomedical", "generic"):

@@ -97,8 +97,11 @@ entity the sentence names (a cell type, method or molecule). Do not create
 folder-qualified links or duplicate a topic when it is an entity such as `Muse cell`.
 
 `outcome.direction` and `model.species` of a `result` unit may be left empty: the code fills what the cited sentences
-name (one direction word group, one species; else the paper title/abstract species) and records `filled_by`. Fill them
-yourself only when the sentence leaves them ambiguous (mixed or contrast wording, several species); your value is never replaced.
+name (one direction word group, one species; else the paper title/abstract species, else the one species its Methods
+name) and records `filled_by`. Fill them yourself only when the sentence leaves them ambiguous (mixed or contrast
+wording, several species); your value is never replaced. A paper not done on organisms (a structure, a material, a
+model of molecules) has `model.species` = `not applicable` (EV-17 `species_not_applicable`); never write it when the
+source names a species.
 One unit states one finding: a statement that turns from an increase to a decrease ("rose in A but fell in B") is flagged V7; split it.
 
 ```json

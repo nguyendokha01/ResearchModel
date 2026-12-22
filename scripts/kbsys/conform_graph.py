@@ -183,7 +183,7 @@ def defined_acronyms_are_one_concept(store, pairs=concepts.abbreviation_pairs):
                 continue
             if rows is None:
                 rows = [s for s in paper.sentences if s.get("section") != "references" and (s.get("kind") == "table_row" or not s.get("in_table"))]
-            short = concepts._regex(row["short"], concepts._case_sensitive(row["short"]))
+            short = concepts._regex(row["short"], concepts._case_sensitive(row["short"]) or any(c.islower() for c in row["short"]))  # SAMe is not "same"
             n = sum(1 for s in rows if short.search(s.get("text") or ""))
             linked = store.con.execute("SELECT n_sentences FROM concept_links WHERE concept_id = ? AND paper_id = ?",
                                        (record["concept_id"], paper_id)).fetchone()
@@ -236,14 +236,14 @@ def variants_merge_into_one_node(store, build=concepts.build_registry):
 # ---------------------------------------------------------------- ND-04: no generic or fragment nodes
 
 def _reagent_only(store, record):
-    """True when a node of an organism word is linked (first sentence) only inside reagent phrases (fetal bovine serum ...)."""
-    pattern = concepts._regex(record["name"])
+    """True when a node of an organism word is linked (first sentence) only inside reagent phrases (fetal bovine serum ...).
+    Every spelling of the node counts: a first sentence that uses it outside a phrase ("horses") is a real link (CT.c)."""
+    patterns = [concepts._regex(v) for v in (record["name"], *(record.get("synonyms") or ()))]
     rows = [r[0] for r in store.con.execute(
         "SELECT s.text FROM concept_links c JOIN sentences s ON s.sentence_id = c.first_sentence_id WHERE c.concept_id = ?",
         (record["concept_id"],))]
-    return bool(rows) and all(
-        all(any(s <= m.start() and m.end() <= e for s, e in presentation.species_reagent_spans(text)) for m in pattern.finditer(text))
-        for text in rows if pattern.search(text))
+    hits = [(m, presentation.species_reagent_spans(text)) for text in rows for p in patterns for m in p.finditer(text or "")]
+    return bool(hits) and all(any(s <= m.start() and m.end() <= e for s, e in spans) for m, spans in hits)
 
 
 @check("ND-04", "store")

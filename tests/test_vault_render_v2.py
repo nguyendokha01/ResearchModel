@@ -76,6 +76,16 @@ class VaultRenderV2Tests(unittest.TestCase):
         self.assertLessEqual(sum(line.startswith("> 🔴") for line in text.splitlines()), 5)
         self.assertIn("+ more pairs: 2", text)
 
+    def test_the_evd_note_shows_the_flag_callout_under_the_finding(self):
+        self.paper("p", [])
+        meta = {"paper_id": "p", "note_name": "Paper p", "first_author": "P", "year": 2025}
+        unit = {"unit_id": "p:E1", "paper_id": "p", "unit_type": "result", "sentence_ids": ["p:S1"],
+                "statement": "Methylation fell.", "outcome": {"measure": "Methylation"}}
+        with patch("kbsys.flags.lines", return_value=["\u2691 EV-19: x"]):
+            body = result_notes._result_body(unit, meta, "v", {})
+        self.assertIn("## Finding\n\nMethylation fell.\n\n> [!warning] Checker flags (standard v1.11)\n> \u2691 EV-19: x", body)
+        self.assertNotIn("Checker flags", result_notes._result_body(unit, meta, "v", {}))
+
     def test_evd_statistics_come_from_cited_source_sentences(self):
         text = "Methylation fell (P < 0.05, n = 12; two-way ANOVA) but not with sham (p = 0.709)."
         self.paper("p", [], text)

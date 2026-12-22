@@ -81,7 +81,8 @@ def cap_auto_block(block, cap, row_kind):
         return block
     block = _OVERFLOW_LINE.sub("", block)  # one notice only, with the new count
     pattern = _CONCEPT_QUOTE_ROW if row_kind == "concept" else _PAPER_QUOTE_ROW
-    matches = list(pattern.finditer(block))
+    from .flags import MARK  # a row with a v1.11 flag is never dropped: the flag must stay next to its item (CT.1 point 3)
+    matches = [m for m in pattern.finditer(block) if f"\n> {MARK} " not in m.group(0)]
     if not matches:
         return _cap_complete_blocks(block, cap)
 
@@ -501,6 +502,8 @@ def _render_auto_block_body(meta, sections, analysis, con, registry, shown, vaul
     out.append("")
 
     out.append("## Phân tích AI (AI analysis)")
+    from . import flags
+    out += flags.callout(flags.lines(meta["paper_id"], "paper"))  # v1.11 flags of the paper itself (CT.1 point 3)
     if not analysis:
         out += ["> [!todo] Not analysed yet",
                 "> Ask an AI agent to \"analyse the new papers\" (see `docs/AGENT_TOOLS.md`).", ""]
@@ -609,6 +612,7 @@ def _render_v2(meta, analysis, con, registry, shown, vault=None):
         unit.setdefault("paper_id", meta["paper_id"])
     sentences = {s.get("sentence_id"): s for s in read_jsonl(paper_dir(meta["paper_id"]) / "sentences.jsonl")}
     unit_by_seq = {u["seq"]: u for u in units}
+    from . import flags
     out = [f"**Classification:** {analysis['classification']} — {analysis.get('classification_reason', '')}",
            f"**Evidence type:** {analysis.get('evidence_type', 'unknown')} · {len(units)} evidence units"
            + (f" ({analysis.get('n_flagged')} with warnings)" if analysis.get("n_flagged") else ""),
@@ -696,8 +700,8 @@ def _render_v2(meta, analysis, con, registry, shown, vault=None):
             continue
         out.append(f"> [!{kind}]- {title} ({len(group)})")
         for u in group:
-            mark = ""
-            out.append(f"> **[{UNIT_LABELS[u['unit_type']]}]**{mark} {u['statement']}")
+            out.append(unit_line(u))
+            out += [f"> {line}" for line in flags.lines(meta["paper_id"], u["unit_id"])]  # v1.11 flags (CT.1 point 3)
             if u.get("cited_refs"):
                 out.append("> *Cites:* " + "; ".join(cited.get(r, r.split(':')[-1]) for r in u["cited_refs"]))
             refs = __import__("kbsys.node_profile", fromlist=["_refs"])._refs(u.get("sentence_ids"), sentences, meta["paper_id"], meta)
@@ -722,6 +726,11 @@ def _render_v2(meta, analysis, con, registry, shown, vault=None):
                            + presentation.cite_ids(f["message"], meta, sentences, page_only=True))
         out.append("")
     return out
+
+
+def unit_line(unit):
+    """The row that opens an evidence unit in the paper note (its v1.11 flags follow it, flags.after)."""
+    return f"> **[{UNIT_LABELS.get(unit['unit_type'], unit['unit_type'])}]** {unit['statement']}"
 
 
 def _short_statement(unit, limit=60):

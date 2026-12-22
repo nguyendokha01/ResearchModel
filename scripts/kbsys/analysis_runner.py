@@ -93,7 +93,7 @@ def analyze_paper(con, paper_id, vault, say=print):
     state = evidence.status(paper_id)
     if state.get("status") in ("done", "review"):
         return state
-    preflight = quality.inspect(paper_id)
+    preflight = quality.inspect(paper_id, con=con)
     transport.write_atomic(db.paper_dir(paper_id) / "analysis_quality.json", preflight)
     if not preflight["ready_for_analysis"]:
         raise answer.AIError("Dừng trước khi gọi AI: văn bản cần sửa font/OCR hoặc bị mất chữ, hình, ký hiệu khi tách. Xem analysis_quality.json "
@@ -275,7 +275,7 @@ def run_structured(con, paper_id, kind='both', allow_ai=False, max_chunks=1, pro
     provider = answer.provider_status(settings)
     if not provider.get('ready'):
         return {'status': 'waiting', 'calls': 0, 'message': provider.get('message'), 'next': next_action}
-    preflight = quality.inspect(paper_id)
+    preflight = quality.inspect(paper_id, con=con)
     if not preflight.get('ready_for_analysis'):
         return {'status': 'waiting', 'calls': 0, 'message': 'Repair source font/OCR or the extraction loss (text_lost, caption_without_object, symbols_lost) before structured AI.', 'next': 'quality-check ' + paper_id}
     signature = transport.fingerprint([settings['provider'], settings.get(settings['provider']), settings.get('timeout_seconds'),

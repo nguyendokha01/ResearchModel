@@ -22,7 +22,7 @@ CODE = ["scripts", "tests", "docs", "config", "tools", ".claude/skills"]
 ROOT_FILES = ("*.bat", "*.md", "requirements.txt", ".gitignore", ".gitattributes", ".editorconfig")
 NEVER = re.compile(r"(^|/)(\.git|\.venv|__pycache__|node_modules|\.scratch_[^/]*|backups|concept_history|removed|cache|logs)(/|$)"
                    r"|(^|/)config/secrets\.ya?ml|\.pyc$|\.bak-\d+"
-                   r"|^docs/(demo3/|rag_benchmark/|source_requirements/|status/|plan/|STATUS\.md$|REQUIREMENTS\.md$|PLAN\.md$|DECISIONS\.md$|AUDIT_[^/]*$)|^\.claude/skills/(codex-job|lead-board)/", re.I)
+                   r"|^docs/(demo3/|rag_benchmark/|source_requirements/|history/|status/|plan/|STATUS\.md$|REQUIREMENTS\.md$|PLAN\.md$|DECISIONS\.md$|AUDIT_[^/]*$)|^\.claude/skills/(codex-job|lead-board)/", re.I)
 MODELS = ["knowledge_store/indexes/mesh.sqlite", "knowledge_store/embeddings/model"]
 LIBRARY = ["knowledge_store", "vaults", "sources", "review", "projects"]
 EMPTY_DIRS = ["sources/inbox/", "vaults/", "knowledge_store/", "review/pending/"]
@@ -103,7 +103,7 @@ RELEASE_TAIL = """## Where to read more
 | How an AI analyses a paper | `docs/AI_ANALYSIS_GUIDE.md` |
 | Design and full research policy | `docs/ARCHITECTURE.md` |
 """
-PRIVATE_DOC_LINE = re.compile(r"(?m)^.*docs/(STATUS\.md|REQUIREMENTS\.md|PLAN\.md|DECISIONS\.md|AUDIT_|status/|plan/|rag_benchmark|source_requirements).*\n?")
+PRIVATE_DOC_LINE = re.compile(r"(?m)^.*docs/(STATUS\.md|REQUIREMENTS\.md|PLAN\.md|DECISIONS\.md|AUDIT_|history/|status/|plan/|rag_benchmark|source_requirements).*\n?")
 DEV_SECTION = re.compile(r"(?ms)^## Working on the code.*?(?=^## |\Z)")  # also when it is the last section
 LEAK_PATTERNS = [(re.compile(r"\b[\w.+-]+@(?:gmail|yahoo|outlook|hotmail)\.\w+", re.I), "personal email")]
 

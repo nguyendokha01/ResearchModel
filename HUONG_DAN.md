@@ -14,6 +14,32 @@ Tài liệu khác: lệnh cho AI ở `docs/AGENT_TOOLS.md`; thiết kế ở `do
 | `1 - Mo trang chinh.bat` | Lần đầu trên máy mới nó tự cài đặt (cần cài trước **Python 3.11+**, có mạng; nên cài Obsidian để đọc và viết ghi chú; phần mềm chạy được khi chưa cài). Mọi lúc: **Thư viện** (nhập và phân tích), **Tìm kiếm**, **Mạng ghi chú** (Neural), **Knowledge graph**. Đóng cửa sổ này là tắt trang |
 | `2 - Ket noi AI (MCP).bat` | Nối ứng dụng AI (Claude Desktop, Codex, Gemini CLI, Cursor…) với kho |
 
+## Thư mục nào là gì
+
+Có năm nhóm. Hằng ngày bạn chỉ cần nhóm 1.
+
+| Nhóm | File, thư mục | Để làm gì |
+|---|---|---|
+| **1. Dùng hằng ngày** | hai file `.bat` | Mở trang chính; nối ứng dụng AI |
+| | `HUONG_DAN.md` | File bạn đang đọc |
+| | `vaults\` | Ghi chú, mở bằng Obsidian. Phần bạn tự viết nằm trong `Mine\` |
+| | `output\` | Trang trả lời và báo cáo phần mềm làm ra |
+| **2. Code** | `scripts\` | Chương trình |
+| | `tests\` | Bài kiểm tra tự động của chương trình |
+| | `config\` | Cài đặt, luật phân tích, danh sách từ |
+| | `tools\`, `requirements.txt` | Công cụ phụ; danh sách gói Python |
+| **3. Xây dựng dự án** | `AGENTS.md` | Luật cho mọi AI |
+| | `docs\` | Thiết kế, định dạng, lệnh, chuẩn phân tích |
+| | `.claude\` | Kỹ năng cho Claude |
+| | `CHANGELOG.md` | Nhật ký các phiên bản |
+| **4. Dữ liệu nghiên cứu** | `sources\` | PDF gốc, không bao giờ bị sửa. File mới để ở `sources\inbox\` |
+| | `knowledge_store\` | Dữ liệu máy tách từ bài. Đừng sửa tay |
+| | `review\` | Mục chờ người quyết định |
+| | `projects\` | Danh sách các vault (bản chia sẻ không có) |
+| **5. Cũ và tạm** | `runtime\` | Nhật ký chạy, bản sao lưu, số đo. Đừng tự xóa: bản sao lưu nằm ở đây |
+
+Cần sao lưu riêng: `sources\`, `knowledge_store\`, `vaults\`, `review\` (git không giữ bốn thư mục này).
+
 ## Bắt đầu nhanh (mọi chủ đề)
 
 1. Bấm `1 - Mo trang chinh.bat`, rồi **Thư viện**.
@@ -44,7 +70,7 @@ Hai cách, dùng một hoặc cả hai:
   `openrouter`, `openai_compatible`, `codex_cli` (Codex đã đăng nhập ChatGPT trên máy), hoặc `command` (lệnh AI bất kỳ, ví dụ
   `["claude", "-p"]`). Key đặt trong `config/secrets.yaml` (ví dụ `gemini_api_key: ...`; file này không bao giờ vào git hay gói chia
   sẻ). Mỗi việc có thể dùng AI riêng trong mục `tasks` (phân tích, trả lời, tổng hợp, bổ sung can thiệp, kiểm chéo V13 — nên dùng
-  model khác model đã phân tích). `provider: mcp_agent` = không tự gọi AI nào (mặc định hiện nay; riêng việc trả lời câu hỏi dùng `codex_cli`).
+  model khác model đã phân tích). `provider: mcp_agent` = không tự gọi AI nào (mặc định của bản chia sẻ).
   Sửa xong thì đóng trang và mở lại.
 
 Gửi bài cho AI bên ngoài tốn hạn mức và gửi nội dung bài cho nhà cung cấp: chỉ làm khi bạn đồng ý.

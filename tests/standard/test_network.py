@@ -76,6 +76,11 @@ class GoodJudges(unittest.TestCase):
         for cid in ("NW-03", "NW-08"):
             self.assertEqual(found(cid, cases.good_prepare), [], cid)
 
+    @needs_bench
+    def test_an_absence_flagged_not_found_with_its_items_kept_is_no_nw09_violation(self):   # CT.d: RT-05 keeps the items
+        store = cases.store(Path(tempfile.gettempdir()) / "conform-none")
+        self.assertEqual([v for v in found("NW-09", store, neural.prepare) if "absence" in v], [])
+
     def test_hops_and_path_tool_with_the_contract_the_clause_asks(self):
         self.assertEqual(found("NW-04", cases.hop_search), [])
         self.assertEqual(found("NW-05", cases.path_tool, ("neural_walk",)), [])
@@ -258,7 +263,7 @@ class RealStoreHalf(unittest.TestCase):
 
     @staticmethod
     def judge(rank_late=False, padding=0, confident_absence=False, chain=5):
-        def run(con, cfg, vault, question, hops=0, speed="fast"):
+        def run(con, cfg, vault, question, hops=0, speed="fast", queries=None):
             ids = {"q1": ["a:S1", "a:S2"], "q3": [f"a:S{i}" for i in range(1, chain + 1)], "q5": ["d:S1"] if confident_absence else []}[question]
             if rank_late and question == "q1":
                 ids = [f"x:S{i}" for i in range(9)] + ids
@@ -286,13 +291,52 @@ class RealStoreHalf(unittest.TestCase):
                     self.assertTrue(any(expect in v for v in got), got)
 
     @needs_bench
+    def test_the_real_gold_run_holds_the_coverage_floor_not_the_target(self):
+        """CT step 3 (researcher 2026-12-15): NW-02 and NW-09's coverage row PASS at or above `floor_idea_coverage` (0.35) and
+        FAIL below it; the target `min_idea_coverage` (0.77, OD-04) is only held by the synthetic probe."""
+        from kbsys import standard
+        from kbsys.conform_network import _gold_problems, _gold_rows
+
+        def judge(first):  # V1 gets `first` of its two musts, V3 all (its must is a:S1): mean coverage = (first/2 + 1) / 2
+            def run(con, cfg, vault, question, hops=0, speed="fast", queries=None):
+                ids = {"q1": first, "q3": ["a:S1"], "q5": []}[question]
+                return {"items": [{"id": i, "sentence_ids": [i]} for i in ids], "prompt": "p" * 400, "not_found": not ids}
+            return run
+        coverage = lambda store, first: [v for v in _gold_problems(_gold_rows(store, judge(first)), ("rank",)) if "idea coverage" in v]
+        with tempfile.TemporaryDirectory() as t:
+            store = self.make(Path(t))
+            self.assertEqual(coverage(store, ["a:S1"]), [])  # 0.75: under the 0.77 target, over the floor
+            self.assertEqual(coverage(store, ["a:S1", "a:S2"]), [])
+            with mock.patch.dict(standard._params()["NW-02"], floor_idea_coverage=0.75):
+                self.assertEqual(coverage(store, ["a:S1"]), [])  # exactly at the floor passes
+            with mock.patch.dict(standard._params()["NW-02"], floor_idea_coverage=0.76):
+                got = coverage(store, ["a:S1"])
+                self.assertEqual(len(got), 1, got)  # a drop under the floor is still caught
+                self.assertIn("floor_idea_coverage", got[0])
+            with mock.patch.dict(standard._params()["NW-02"], floor_idea_coverage=0.9):
+                self.assertEqual(len(coverage(store, ["a:S1"])), 1)
+            elsewhere = lambda *a, **k: {"items": [{"id": "z:S1", "sentence_ids": ["z:S1"]}], "prompt": "p", "not_found": False}
+            nothing = [v for v in _gold_problems(_gold_rows(store, elsewhere), ("rank",)) if "idea coverage" in v]
+            self.assertEqual(len(nothing), 1, nothing)  # no must found at all: 0.0 < the real floor 0.35
+            self.assertEqual(standard.param("NW-02", "min_idea_coverage"), 0.77)  # the named target stays
+
+    @needs_bench
+    def test_the_synthetic_probe_still_holds_the_target(self):
+        from kbsys.conform_network import _gold_problems
+        row = {"id": "x", "speed": "fast", "type": "a_single_paper_factual", "idea_coverage": 0.5, "first_must_rank": 1,
+               "prompt_tokens_est": 1, "payload_bytes": 1, "duplicates": [], "distractors_returned": 0}
+        self.assertEqual(_gold_problems([row], ("rank",)), [])  # 0.5 passes the floor
+        got = _gold_problems([row], ("rank",), "min_idea_coverage")
+        self.assertTrue(any("idea coverage" in v and "min_idea_coverage" in v for v in got), got)
+
+    @needs_bench
     def test_the_real_run_writes_no_ticket_and_restores_what_it_patched(self):
         original = (workflow.atomic_json, neural.refresh)
         with tempfile.TemporaryDirectory() as t:
             from kbsys.conform_network import _gold_rows
             seen = []
 
-            def judge(con, cfg, vault, question, hops=0, speed="fast"):
+            def judge(con, cfg, vault, question, hops=0, speed="fast", queries=None):
                 seen.append((workflow.atomic_json is original[0], neural.refresh is original[1]))
                 return self.judge()(con, cfg, vault, question, hops, speed)
             _gold_rows(self.make(Path(t)), judge)

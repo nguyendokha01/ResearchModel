@@ -189,7 +189,7 @@ class RouteTests(unittest.TestCase):
         """Review NP.4: with ai.provider `command` and no synthesis route, `kb.py ingest`/`concept-notes` would call
         the AI for every pending synthesis of the vault (1388 frozen U7 nodes) and the new provider label in the
         pending synthesis state rewrites all those notes on the next `steps connect`/`notes`."""
-        self.assertEqual(answer.settings("analysis")["provider"], "command")
+        self.assertIn(answer.settings("analysis")["provider"], ("command", "mcp_agent"))  # the shared copy ships mcp_agent
         self.assertEqual(answer.settings("synthesis")["provider"], "mcp_agent")
 
 

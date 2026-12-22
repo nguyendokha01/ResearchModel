@@ -440,6 +440,57 @@ class BSTests(unittest.TestCase):
                 answer.check_parts(reply, ITEMS, CARDS)
 
 
+class BSCheckerDoubtTests(unittest.TestCase):
+    """CT.d: the BS checker doubts of the 2026-12-07 review (docs/STATUS.md Known open items), each red first."""
+
+    def test_a_confidence_reason_naming_no_item_is_struck_only_against_every_item(self):   # (a) over-strike
+        items = [unit(1, "Cells rose after warming.", direction="increase"), unit(2, "Cells fell after cooling.", direction="decrease"),
+                 unit(3, "Cells may rise after thawing.", hedging="hedged", direction="increase")]
+        short = [{"group": "Cells", "text": "Cells rose after warming [#1].", "evidence": [1]},
+                 {"group": "Cells", "text": "Cells fell after cooling [#2].", "evidence": [2]},
+                 {"group": "Cells", "text": "Cells may rise after thawing [#3].", "evidence": [3]}]
+        why = lambda text: answer.check_parts(bs(short_answer=short, confidence_why=text, analysis=[], brainstorm=[]),
+                                              items, CARDS)["confidence_why"]
+        self.assertEqual(why("Hai bài cho thấy tế bào tăng.")["check"], "ok")   # was A6 by item 2, A7 by item 3
+        self.assertEqual(why("Tế bào không đổi ở cả ba bài.")["check"], "struck:A6")   # it contradicts every item
+        self.assertEqual(why("Tế bào giảm sau rã [#1].")["check"], "struck:A6")   # an item it names: checked as any row
+
+    def test_a6_a_decrease_beside_a_no_change_still_contradicts_an_increase(self):   # (b) leak
+        items = [unit(1, "Cell number increased after warming.", direction="increase")]
+        for text, check in (("Nhiệt độ giữ không đổi, số tế bào giảm [#1].", "struck:A6"),
+                            ("Nhiệt độ giữ không đổi, số tế bào tăng [#1].", "ok")):
+            with self.subTest(text):
+                self.assertEqual(answer.check_sentence({"text": text, "evidence": [1]}, items, CARDS, part2=True)["check"], check)
+
+    def test_a6_the_non_significance_of_another_clause_does_not_widen_a_change(self):   # (b) leak, G7F W16
+        sentence = lambda text: [{"id": "p1:S0001", "paper_id": "p1", "kind": "sentence", "text": text, "pages": [1],
+                                  "review_paper": False, "hedging": "none"}]
+        claim = {"text": "X không đổi, không có ý nghĩa thống kê [#1].", "evidence": [1]}
+        for source, check in (("X decreased significantly and Y rose (P > 0.05).", "struck:A6"),
+                              ("X decreased in warmed embryos (P > 0.05).", "ok")):   # its own mark: the widening stays
+            with self.subTest(source):
+                self.assertEqual(answer.check_sentence(claim, sentence(source), CARDS, part2=True)["check"], check)
+
+    def test_bs_a_group_title_states_no_finding(self):   # (b) titles were not checked
+        question = ["Vì sao số tế bào tăng sau rã?"]
+        reply = lambda title: bs(short_answer=[{"group": title, "text": "Cells were counted after warming [#1].", "evidence": [1]}],
+                                 analysis=[])
+        for title in ("Số tế bào", "Vì sao số tế bào tăng"):   # the question's own words may be repeated
+            with self.subTest(title):
+                self.assertEqual(answer.check_parts(reply(title), ITEMS, CARDS, question=question)["short_answer"][0]["group"], title)
+        for title in ("Số tế bào giảm", "Số tế bào ↓", "Số tế bào 42 %", "Rã đông gây ra mất tế bào"):
+            with self.subTest(title), self.assertRaisesRegex(answer.LayoutError, "group title"):
+                answer.check_parts(reply(title), ITEMS, CARDS, question=question)
+
+    def test_bs_a_missing_line_states_no_finding_and_cites_no_item(self):   # (b) missing lines were not checked
+        for line in ("Chưa thấy dữ liệu ở người.", "No item reports human cells."):
+            with self.subTest(line):
+                self.assertIn(line, answer.check_parts(bs(missing=[line]), ITEMS, CARDS)["missing"])
+        for line in ("Ở chuột số tế bào giảm sau rã.", "Chưa thấy ở người, xem [#1].", "Warming caused cell loss in mice."):
+            with self.subTest(line), self.assertRaisesRegex(answer.LayoutError, "missing"):
+                answer.check_parts(bs(missing=[line]), ITEMS, CARDS)
+
+
 class PathTests(u10.BrainstormBase):
     """The refusal reaches an MCP client; the web path keeps its four-part answer; the MCP reply is chat-ready."""
 

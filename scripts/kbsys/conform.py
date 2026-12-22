@@ -10,6 +10,9 @@ a clause is never silently skipped and never PASS without a check. A check is a 
     probe   nothing: the check feeds built-in synthetic cases to the product function and flags a wrong verdict
             (it takes the judge as an optional argument so tests can hand it a broken one)
 
+Status (standard v1.11, `clause_status`): a `form` clause with violations is WARN (only counted); a `meaning` clause is
+FAIL unless every violation is `Reported` (its flag is shown next to the item: REPORTED).
+
 Thresholds come from the clause `params` in config/standard.yaml (`standard.param`), never from literals here.
 Check modules are listed in MODULES; tests for every check live in tests/standard/.
 """
@@ -20,13 +23,27 @@ from pathlib import Path
 
 from . import config, db, standard
 
-PASS, FAIL, WARN, ERROR = "PASS", "FAIL", "WARN", "ERROR"
+PASS, FAIL, WARN, ERROR, REPORTED = "PASS", "FAIL", "WARN", "ERROR", "REPORTED"
 NOT_IMPLEMENTED, NO_DATA = "not_implemented", "no_data"
 SCOPES = ("paper", "vault", "store", "probe")
 MODULES = ("conform_intake", "conform_chunk", "conform_evidence", "conform_profile", "conform_graph", "conform_vault", "conform_answer", "conform_network")  # check modules under kbsys, e.g. "conform_paper"; each registers its checks on import
 EXAMPLES = 5  # violations kept per clause in the report
 
 CHECKS = {}  # clause id -> (scope, function, via_selftest)
+
+
+class Reported(str):
+    """A violation whose flag is shown next to its item (v1.11 "đã báo"): `run` passes the checks of the flagged clauses
+    through `flags.reporting`, which turns a violation into `Reported(text)` when its line is in the rendered note."""
+
+
+def clause_status(severity, violations, reported):
+    """v1.11 status of a checked clause from its violation count and how many of them are `Reported`."""
+    if not violations:
+        return PASS
+    if severity == "form":
+        return WARN
+    return REPORTED if reported >= violations else FAIL
 
 
 def check(clause_id, scope, via_selftest=False):
@@ -138,6 +155,7 @@ def _record(found, cid, where, vios):
     entry = found.setdefault(cid, {"n": 0, "examples": [], "where": Counter()})
     for v in vios:
         entry["n"] += 1
+        entry["reported"] = entry.get("reported", 0) + isinstance(v, Reported)
         entry["where"][where] += 1
         if len(entry["examples"]) < EXAMPLES:
             entry["examples"].append(f"{where}: {v}" if where else str(v))
@@ -145,7 +163,7 @@ def _record(found, cid, where, vios):
 
 def _call(found, cid, fn, where, *args):
     try:
-        _record(found, cid, where, [str(v) for v in fn(*args) or ()])
+        _record(found, cid, where, [v if isinstance(v, str) else str(v) for v in fn(*args) or ()])  # keeps Reported
     except Exception as err:  # a crashing check must show up, never read as PASS
         found.setdefault(cid, {"n": 0, "examples": [], "where": Counter()})["error"] = f"{type(err).__name__}: {err}"
 
@@ -173,6 +191,8 @@ def run(con, stage=None, paper=None, vault=None, skip_selftest=False, data=None)
                 if sc == s and cid in wanted and not (skip_selftest and via)] for s in SCOPES}
     found, ran = {}, set()
     store = Store(con)
+    from . import flags  # flags imports this module
+    todo = {s: [(cid, flags.reporting(cid, fn, con)) for cid, fn in todo[s]] for s in SCOPES}  # shown flag -> Reported
     if todo["paper"]:
         if paper:
             ids = [paper]
@@ -209,8 +229,9 @@ def run(con, stage=None, paper=None, vault=None, skip_selftest=False, data=None)
         elif entry.get("error"):
             status = ERROR
         else:
-            status = PASS if not entry["n"] else FAIL if c["level"] == "fail" else WARN
-        rows.append({"id": cid, "stage": c["stage"], "level": c["level"], "status": status, "violations": entry["n"],
+            status = clause_status(c["severity"], entry["n"], entry.get("reported", 0))
+        rows.append({"id": cid, "stage": c["stage"], "level": c["level"], "severity": c["severity"], "status": status,
+                     "violations": entry["n"], "reported": entry.get("reported", 0),
                      "examples": entry["examples"], "where": dict(entry["where"].most_common()),
                      **({"error": entry["error"]} if entry.get("error") else {})})
     return {"version": data["version"], "status": data["status"], "clauses": rows,
@@ -218,10 +239,10 @@ def run(con, stage=None, paper=None, vault=None, skip_selftest=False, data=None)
 
 
 def render_table(result):
-    lines = [f"{'clause':<7} {'level':<5} {'status':<15} {'n':>6}  first violation"]
+    lines = [f"{'clause':<7} {'level':<5} {'sev':<7} {'status':<15} {'n':>6}  first violation"]
     for r in result["clauses"]:
         first = r.get("error") or (r["examples"][0] if r["examples"] else "")
-        lines.append(f"{r['id']:<7} {r['level']:<5} {r['status']:<15} {r['violations']:>6}  {first[:100]}")
+        lines.append(f"{r['id']:<7} {r['level']:<5} {r['severity']:<7} {r['status']:<15} {r['violations']:>6}  {first[:100]}")
     lines.append("")
     lines.append(f"Standard v{result['version']} ({result['status']}): " +
                  ", ".join(f"{k} {v}" for k, v in sorted(result["summary"].items())))
@@ -232,7 +253,7 @@ def selftest_section(report, con, paper_id=None, strict=False):
     """The conformance section of `kb.py selftest`: clauses whose checks selftest already ran are skipped; a
     failing clause is a warning, or an error with `strict` (the default flips when the G4 work list is empty)."""
     result = run(con, paper=paper_id, skip_selftest=True)
-    report.checked += sum(r["status"] in (PASS, FAIL, WARN, ERROR) for r in result["clauses"])
+    report.checked += sum(r["status"] in (PASS, FAIL, WARN, ERROR, REPORTED) for r in result["clauses"])
     for r in result["clauses"]:
         if r["status"] in (FAIL, WARN, ERROR):
             first = r.get("error") or (r["examples"][0] if r["examples"] else "")

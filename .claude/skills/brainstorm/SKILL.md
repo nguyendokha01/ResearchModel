@@ -1,6 +1,6 @@
 ---
 name: brainstorm
-description: Q&A and brainstorming with the researcher's own library - research-friend answers (by default the BS layout: short bullets grouped by the question's parts + confidence label, an analysis per bullet, the AI's brainstorm labelled as not evidence, what was not found; the older AN-21 forms when asked), quotes on a local HTML page, a full session notebook so the reasoning survives a chat switch, the four-step rule for "sai rồi", small per-project memory. Use when the researcher asks a research question, says "brainstorm", "động não", "hỏi đáp", "tìm trong kho", "sai rồi", or resumes a topic ("tiếp tục chủ đề ...").
+description: "Q&A and brainstorming with the researcher's own library - research-friend answers (by default the BS layout: short bullets grouped by the question's parts + confidence label, an analysis per bullet, the AI's brainstorm labelled as not evidence, what was not found; the older AN-21 forms when asked), quotes on a local HTML page, a full session notebook so the reasoning survives a chat switch, the four-step rule for \"sai rồi\", small per-project memory. Use when the researcher asks a research question, says \"brainstorm\", \"động não\", \"hỏi đáp\", \"tìm trong kho\", \"sai rồi\", or resumes a topic (\"tiếp tục chủ đề ...\")."
 ---
 
 # Brainstorm (correct first, then the thread, then tokens)

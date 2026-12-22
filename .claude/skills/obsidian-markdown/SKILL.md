@@ -1,6 +1,6 @@
 ---
 name: obsidian-markdown
-description: Obsidian Flavored Markdown syntax reference (wikilinks, embeds, callouts, properties, block IDs, tags). Use only for Obsidian vault notes in this project: when editing the code that generates vault notes, or when the researcher asks for note text to paste into Obsidian. Not for docs/*.md, README, AGENTS, skills or other repository Markdown.
+description: "Obsidian Flavored Markdown syntax reference (wikilinks, embeds, callouts, properties, block IDs, tags). Use only for Obsidian vault notes in this project: when editing the code that generates vault notes, or when the researcher asks for note text to paste into Obsidian. Not for docs/*.md, README, AGENTS, skills or other repository Markdown."
 ---
 
 # Obsidian Flavored Markdown Skill

@@ -12,7 +12,7 @@ import re
 import time
 from datetime import datetime
 
-from . import concepts, config, db, domain, hedges, mesh, notes
+from . import concepts, config, db, domain, hedges, mesh, notes, standard
 from .sentences import MENTION, _layout_interruption, numbers
 
 UNIT_TYPES = {"result", "method_detail", "interpretation", "hypothesis", "conclusion", "limitation",
@@ -221,12 +221,13 @@ def _runs(text):
     return [[w for w in re.findall(r"[A-Za-z0-9]+", part) if w.lower() not in SKIP_WORDS] for part in re.split(r"[^\w\s'-]+", text)]
 
 
-def added_entities(statement, rows, refs, cited_ref_ids, sections, groups, abbreviations=()):
+def added_entities(statement, rows, refs, cited_ref_ids, sections, groups, abbreviations=(), aliases=None):
     """The entities (see _entities) of `statement` that the cited sentences `rows` do not hold, once each. A word is held
     when it is in them (also inside a longer name, plural, Greek letter spelled out), a registered synonym of
     something in them, an author of a cited reference, a name split by the PDF (HDAC+4, Theo+broma: 2-3 consecutive
     tokens), one number of a list that shares a prefix (HDAC 4, 5, 6), a Latin binomial the text abbreviates (A. thaliana),
-    an abbreviation the paper itself defines (`abbreviations`: structure.json) or an acronym and its spelled-out form."""
+    an abbreviation the paper itself defines (`abbreviations`: structure.json), an acronym and its spelled-out form, or a
+    name of 1-4 words whose registry alias is in them (`aliases`: lower-case variant -> the variants of its node, CT.c)."""
     cited = _spelled(" ".join(r["text"] for r in rows))
     raw = cited.lower()
     known = f" {' '.join(_tokens(cited))} "
@@ -249,9 +250,17 @@ def added_entities(statement, rows, refs, cited_ref_ids, sections, groups, abbre
         if short and any(_phrase_in(d, known) for d in definitions):
             held.update(_tokens(short))
 
+    aliased = set()  # CT.c: GSH-Px held by "glutathione peroxidase" when the registry joins them
+    for run in [re.findall(r"[A-Za-z0-9][A-Za-z0-9-]*", part) for part in re.split(r"[^\w\s-]+", statement)] if aliases else ():
+        for i in range(len(run)):
+            for n in range(1, standard.param("EV-19", "alias_window") + 1):  # words of one alias name
+                name = " ".join(run[i:i + n])
+                if i + n <= len(run) and any(_phrase_in(v, known) for v in aliases.get(name.lower(), ()) if v.lower() != name.lower()):
+                    aliased.update(w.lower() for w in re.split(r"[\s-]+", name))
+
     def is_held(word):
         low, tokens = word.lower(), _tokens(word)
-        if low in raw or all(t in seen or t.rstrip("s") in seen or t in authors or t in held for t in tokens):
+        if low in aliased or low in raw or all(t in seen or t.rstrip("s") in seen or t in authors or t in held for t in tokens):
             return True
         if any(_phrase_in(x, known) for g in groups if low in {x.lower() for x in g} for x in g):
             return True
@@ -584,14 +593,38 @@ def _qualifies(section, masked, cites):
 
 # ---------------------------------------------------------------- validation
 
-def validate(con, paper_id, submission, legacy_terms_warning=False):
+# CT v1.11 submit gate: meaning clauses that only conform checked before; a NEW submission (submit, finish, the dry run) must
+# pass their conform checks too (rules in config/standard.yaml; standard.blocks says which block). recheck and conform do not.
+SUBMIT_GATE = ("EV-17", "EV-18", "EV-19", "EV-20")
+
+
+def _submit_gate(ctx, accepted):
+    """(unit index or 0 for the paper, clause, message) per violation of a SUBMIT_GATE clause that blocks, from its conform
+    check run on the units about to be accepted (unit_id = their submission index, so a unit's violation names it)."""
+    from . import conform, conform_evidence, standard  # noqa: F401  conform_evidence imports this module; importing it registers the checks
+    paper = conform.Paper(ctx.paper_id, db.paper_dir(ctx.paper_id), meta=ctx.meta, sentences=list(ctx.sentences.values()),
+                          references=list(ctx.refs.values()), structure={"abbreviations": getattr(ctx, "abbreviations", [])},
+                          units=[dict(r, unit_id=str(r["_validation_unit_index"])) for r in accepted],
+                          registry=getattr(ctx, "registry", None))  # EV-19 reads the aliases V15 read
+    out = []
+    for clause in filter(standard.blocks, SUBMIT_GATE):
+        for violation in conform.CHECKS[clause][1](paper):
+            head, _, rest = str(violation).partition(": ")
+            out.append((int(head), clause, rest) if head.isdigit() else (0, clause, str(violation)))
+    return out
+
+
+def validate(con, paper_id, submission, legacy_terms_warning=False, gate=False):
     """Check a submission. Returns (result, accepted_units, rejected_units).
 
     result = {errors: [...], flags: [...], warnings: [...], coverage_missing: [...], normalized_terms: [...]}.
-    Each accepted unit is a stored record (quote copied from the sentences)."""
+    Each accepted unit is a stored record (quote copied from the sentences). `gate`: a new submission also passes
+    SUBMIT_GATE; a unit that fails it is rejected (its sentences are not covered), a paper-level failure is an error."""
     started = time.perf_counter()
     _reset_validation_stats()
     ctx = PaperContext(con, paper_id)
+    if gate:  # EV-17: a new submission's species may also come from the paper's Methods (stored units are never refilled)
+        ctx.methods = [s["text"] for s in ctx.sentences.values() if s.get("section") == "methods"]
     errors, flags, warnings, normalized = [], [], [], []
 
     def err(index, code, message):
@@ -649,6 +682,22 @@ def validate(con, paper_id, submission, legacy_terms_warning=False):
             accepted.append(record)
             accepted_by_index[index] = record
             covered.update(record["sentence_ids"])
+    if gate:
+        hits = _submit_gate(ctx, accepted)
+        dropped = {i for i, _, _ in hits if i}
+        for index, clause, message in hits:
+            if index:
+                err(index, clause, message)
+        if dropped:
+            rejected += [{"unit_index": i, "unit": units[i - 1], "errors": [e for e in errors if e["unit_index"] == i]}
+                         for i in sorted(dropped)]
+            accepted = [r for r in accepted if r["_validation_unit_index"] not in dropped]
+            accepted_by_index = {i: r for i, r in accepted_by_index.items() if i not in dropped}
+            covered = {s for r in accepted for s in r["sentence_ids"]}  # their sentences go back on the to-read list
+            hits = _submit_gate(ctx, accepted)
+        for index, clause, message in hits:  # a share (EV-17) is measured once, on what is stored
+            if not index:
+                err(0, clause, message)
 
     # skipped sentences
     skipped = {}
@@ -741,10 +790,10 @@ def _check_unit(ctx, i, unit, review_paper, err, flag, normalized, warn=None, le
     # A later AI fill of a stored unit (G5) records {"by": "ai", "source": ...} so every filled field keeps its provenance.
     from . import evidence_fill  # late: evidence_fill imports this module
     prior = unit.get("filled_by") if isinstance(unit.get("filled_by"), dict) else {}
-    sources = {_short(s) for s in sids} | {"paper:title", "paper:abstract"}  # a claimed source must be one the unit cites
+    sources = {_short(s) for s in sids} | {"paper:title", "paper:abstract", "paper:methods"}  # a claimed source must be one the unit cites
     filled_by = {k: v for k, v in prior.items() if k in ("direction", "species") and isinstance(v, dict)  # a recheck keeps them
                  and v.get("by") in ("rule", "ai") and v.get("source") in sources and (outcome if k == "direction" else model).get(k)}
-    for field, hit in evidence_fill.fill_fields(unit, sents, ctx.meta).items():
+    for field, hit in evidence_fill.fill_fields(unit, sents, ctx.meta, getattr(ctx, "methods", ())).items():
         if field == "direction":
             outcome = {**outcome, field: hit["value"]}
         else:
@@ -783,8 +832,12 @@ def _check_unit(ctx, i, unit, review_paper, err, flag, normalized, warn=None, le
     if missing:
         err(i, "V2", f"number(s) {missing} in model/intervention do not appear anywhere in this paper")
 
-    # V3: named things must appear in this paper
-    for label, value in (("species", model.get("species")), ("cell_type", model.get("cell_type")),
+    # V3: named things must appear in this paper; EV-17 species_not_applicable is not a name, but it never hides a species
+    not_applicable = str(model.get("species") or "").strip().casefold() == str(standard.param("EV-17", "species_not_applicable")).casefold()
+    if not_applicable and (named := evidence_fill._species(source_text + " " + str(ctx.meta.get("title") or "") + " "
+                                                            + str(ctx.meta.get("abstract") or ""))):
+        flag(i, "V3", f"species {model['species']!r} but the source names {sorted(named)}: state that species")
+    for label, value in (("species", None if not_applicable else model.get("species")), ("cell_type", model.get("cell_type")),
                          ("agent", intervention.get("agent")), ("measure", outcome.get("measure")),
                          ("method", outcome.get("method"))):
         if value and not ctx.grounded(str(value), strict=label == "agent"):
@@ -863,7 +916,7 @@ def _check_unit(ctx, i, unit, review_paper, err, flag, normalized, warn=None, le
     # sentence, "these cells" -> "Muse cells", must be cited too: D-PENDING-10)
     added = added_entities(statement, sents, ctx.refs, set(cited_refs) | cited_in_sentences,
                            {str(s.get("section")).replace("_", " ") for s in ctx.sentences.values()}, synonym_groups(),
-                           getattr(ctx, "abbreviations", ()))
+                           getattr(ctx, "abbreviations", ()), (getattr(ctx, "canonical", None) or {}).get("_groups"))
     if added:
         shown = ", ".join(repr(w) for w in added[:5]) + (f" (+{len(added) - 5} more)" if len(added) > 5 else "")
         flag(i, "V15", f"statement names {shown} which the cited sentences do not contain: cite the sentence that names it "
@@ -1073,9 +1126,9 @@ def _check_summary(ctx, summary, accepted_by_index, err, flag):
 # ---------------------------------------------------------------- submitting and storing
 
 def _blocking(errors):
-    """Only submission-level V10 errors store nothing; a bad summary, skip or research question is
-    sent back, but the accepted units are still stored (§3.4)."""
-    return [e for e in errors if e["code"] == "V10"]
+    """Only submission-level V10 errors and a paper-level SUBMIT_GATE failure (unit_index 0: a share over its limit) store
+    nothing; a bad summary, skip or research question is sent back, but the accepted units are still stored (§3.4)."""
+    return [e for e in errors if e["code"] == "V10" or (e["code"] in SUBMIT_GATE and e["unit_index"] == 0)]
 
 
 def _state_path(paper_id):
@@ -1114,13 +1167,13 @@ def submit(con, paper_id, submission, max_attempts=None, redo=False):
         return refused
     state = db.read_json(_state_path(paper_id), {}) or {}
     from . import quality
-    preflight = quality.inspect(paper_id)
+    preflight = quality.inspect(paper_id, con=con)
     if not preflight["ready_for_analysis"]:
         db.write_json(db.paper_dir(paper_id) / "analysis_quality.json", preflight)
         raise ValueError("Extraction needs font/OCR repair or lost text, captions or symbols back; see analysis_quality.json. No analysis was replaced.")
     folder = db.paper_dir(paper_id)
     attempt = 1 if state.get("status") in (None, "done", "review") else state.get("attempt", 0) + 1
-    result, accepted, rejected = validate(con, paper_id, submission)
+    result, accepted, rejected = validate(con, paper_id, submission, gate=True)
     blocking = _blocking(result["errors"])
     submission = submission if isinstance(submission, dict) else {}
     problems = bool(result["errors"] or result["coverage_missing"])
@@ -1683,9 +1736,19 @@ def finish(con, paper_id, fields):
     if result["status"] in ("done", "review"):
         _draft_path(paper_id).unlink(missing_ok=True)
     elif result["status"] == "needs_fix":
-        result["next_step"] = ("Use add_units for the uncovered sentences (or skip_sentences with reasons), "
-                               "remove_units for units with errors and add them corrected, then call "
-                               "finish_analysis again. Unit numbers in errors are draft numbers. " + result["next_step"])
+        # a rejected unit leaves the draft, so its sentences are uncovered again (CT: back on the to-read list)
+        rejected = sorted({e["unit_index"] for e in result["errors"] if isinstance(e.get("unit_index"), int) and e["unit_index"] > 0})
+        if rejected:
+            draft["units"] = [u for k, u in enumerate(draft["units"], start=1) if k not in rejected]
+            db.write_json(_draft_path(paper_id), draft)
+        result["removed_from_draft"] = rejected
+        renumber = {old: old - sum(r < old for r in rejected) for old in range(1, len(draft["units"]) + len(rejected) + 1)
+                    if old not in rejected and any(r < old for r in rejected)}
+        result["renumbered"] = renumber  # {old draft number: new}; the caller's summary units must follow
+        result["next_step"] = ("Unit numbers in errors are the draft numbers of this submit; those units were taken out of the "
+                               "draft (later draft numbers shift down, see renumbered: use the new numbers in summary units) and their sentences are uncovered again. Use add_units "
+                               "for the uncovered sentences (corrected units, or skip_sentences with reasons), then call "
+                               "finish_analysis again. " + result["next_step"])
     return result
 
 

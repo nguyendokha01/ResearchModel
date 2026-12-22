@@ -173,6 +173,7 @@ NAME|N | --install-file PATH | --menu]` (see `docs/AI_ANALYSIS_GUIDE.md`).
 
 ```
 kb.py link-concepts [--vault V]          # rebuild concept registry and paper links from full text (offline, slow: 30–60 min)
+kb.py link-concepts --dry-run            # read-only: nodes the CT.c registry rules would merge, drop or change (~1 min)
 kb.py enrich-interventions [id|--all] [--dry-run]     kb.py propose-relations [--vault V]     kb.py backfill-relation-vault [--dry-run]     kb.py standard [--write-docs]     kb.py rebuild-ghosts
 kb.py concept-notes [--vault V] [--concept-id C] [--revalidate]     # --revalidate = no AI
 kb.py notes --vault V                    # paper notes, concept notes, source notes, indexes, mother vault (offline)

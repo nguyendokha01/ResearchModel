@@ -5,7 +5,7 @@
 """
 import re
 
-from . import db, evidence
+from . import db, evidence, presentation
 
 # "goat anti-mouse IgG", "rabbit polyclonal": the host of a reagent is not the species of the study
 _SPECIES = {key: re.compile(r"(?<!anti-)\b(?:" + "|".join(map(re.escape, words)) + r")\b(?!\s*(?:anti|monoclonal|polyclonal|igg|antibod|serum))", re.I)
@@ -18,16 +18,18 @@ NEGATION = re.compile(r"\b(?:no|not|never|nor|neither|none|nothing|without|canno
 
 
 def _species(text):
+    text = presentation.mask_reagents(text)  # "horse serum", "fetal bovine serum": config/generic_terms.yaml reagent_phrases
     return {key for key, pattern in _SPECIES.items() if pattern.search(text)}
 
 
-def fill_fields(unit, sentences, paper_facts):
+def fill_fields(unit, sentences, paper_facts, methods=()):
     """{"direction": {"value", "source"}, "species": {...}} for the EMPTY fields of a result unit that the source decides.
 
     direction: the cited data sentences (captions skipped, as V7) state exactly one of increase / decrease / no_change;
     none, several (mixed, contrast) or no_change next to another -> not filled. species: the cited sentences name exactly
-    one species of SPECIES_SYNONYMS; when they name none, the paper title + abstract do. source = a short sentence id or
-    `paper:title` / `paper:abstract`."""
+    one species of SPECIES_SYNONYMS; when they name none, the paper title + abstract do, and when those name none either,
+    the `methods` texts (the paper's Methods sentences; given for new submissions only, CT.c) do. source = a short
+    sentence id or `paper:title` / `paper:abstract` / `paper:methods`."""
     out = {}
     if unit.get("unit_type") != "result":
         return out
@@ -51,6 +53,8 @@ def fill_fields(unit, sentences, paper_facts):
                     evidence._short(s["sentence_id"]) for s in sentences if _species(s["text"]))}
         elif len(in_paper) == 1:
             out["species"] = {"value": next(iter(in_paper)), "source": "paper:title" if _species(title) else "paper:abstract"}
+        elif not in_paper and len(in_methods := _species(" ".join(methods))) == 1:
+            out["species"] = {"value": next(iter(in_methods)), "source": "paper:methods"}
     return out
 
 

@@ -39,7 +39,7 @@ def tamper(real, edit):
 
 # ---------------------------------------------------------------- NW-01 .. NW-03, NW-08, NW-09
 
-def good_prepare(con, cfg, vault, question, hops=0, speed="fast"):
+def good_prepare(con, cfg, vault, question, hops=0, speed="fast", queries=None):
     """neural.prepare, then: items in relevance order (most question groups matched first), at most five, each with the
     unit_type of its stored unit, no repeated field, a short prompt; not found (no items) when no item matches every group."""
     question = unicodedata.normalize("NFC", question)
@@ -159,6 +159,4 @@ CASES = {
     "SF-07": (lambda tmp: (project(tmp),), lambda tmp: (project(tmp, "Server(('0.0.0.0', 80), Handler)", "KEY = 'sk-abcdefghijklmnopqrstuvwxyz0123'"),)),
 }
 
-RED = {
-    "NW-09": "the mini gold run: an absence question returns its partial matches (6 items) instead of not found, because neural.prepare returns no not_found",
-}
+RED = {}   # NW-09 left 2026-12-15 (CT.d): the mini gold run's absence question is flagged not found (RT-05, its items kept)

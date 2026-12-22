@@ -34,12 +34,17 @@ def _extra(paper, name, filename, default):
     return default if got is None else got
 
 
-@functools.lru_cache(maxsize=None)
 def _registry():
-    """The concept registry as the validator sees it: with the paper terms of the library database, opened read-only."""
-    if not config.DB_PATH.is_file():
+    """The concept registry as the validator sees it: with the paper terms of the library database, opened read-only
+    (built once per database: the note writers run these checks too, flags.py, also on test stores)."""
+    return _registry_at(config.DB_PATH)
+
+
+@functools.lru_cache(maxsize=4)
+def _registry_at(path):
+    if not path.is_file():
         return concepts.build_registry()
-    con = sqlite3.connect(f"{config.DB_PATH.as_uri()}?mode=ro", uri=True)
+    con = sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)
     con.row_factory = sqlite3.Row
     try:
         return concepts.build_registry(con)
@@ -67,7 +72,7 @@ def _validated(paper):
         result = None  # stored only after validate returned: a crash must reach every clause as an ERROR, never as a PASS
         if paper.units:
             submission = evidence.submission_from(paper.id, paper.analysis, paper.units)
-            ctx = _context(paper)
+            ctx = paper._data["_context"] = _context(paper)
             with mock.patch.object(evidence, "PaperContext", lambda con, paper_id: ctx):
                 result = evidence.validate(None, paper.id, submission)[0]
         paper._data["_validation"] = result
@@ -116,10 +121,15 @@ def hedges_are_kept(paper):
 
 @check("EV-09", "paper")
 def must_cover_sentences_are_used(paper):
+    """V8 on the stored units. A sentence cited by a stored unit counts as used even when the validator now rejects that
+    unit (it is kept, accepted results are final): the unit's own clause reports it (v1.11, CT.1 EV-09)."""
     result = _validated(paper) or {}
     yield from _by_code(paper, "V8")
+    ctx = paper._data.get("_context")  # set by _validated whenever there are units (and so coverage)
+    used = {ctx.head.get(s, s) for u in paper.units for s in u.get("sentence_ids") or ()} if ctx else set()
     for short in result.get("coverage_missing", ()):
-        yield f"{short}: must-cover sentence neither cited nor skipped with a reason"
+        if ctx.sid(short) not in used:
+            yield f"{short}: must-cover sentence neither cited nor skipped with a reason"
 
 
 @check("EV-10", "paper")
@@ -163,10 +173,18 @@ def hedged_only_by_the_main_claim(paper):
 @check("EV-14", "paper")
 def second_model_verdicts_are_flagged(paper):
     """Re-uses crosscheck.validate_report_units on analysis_v13.json: a partly / not_supported verdict needs exactly
-    one V13 flag, a supported one none. Units without a current report are not judged."""
+    one V13 flag, a supported one none; per unit (v1.11, the selftest V13 rows): an eligible unit with neither a current
+    result nor a V13 flag is not yet cross-checked, a V13 flag without a current result is kept, not re-checked. A paper
+    without a report is judged only on the V13 flags it keeps."""
     report = _extra(paper, "v13", crosscheck.REPORT, None)
     if report:
-        yield from crosscheck.validate_report_units(paper.units, report)["errors"]
+        result = crosscheck.validate_report_units(paper.units, report)
+        yield from result["errors"]
+        yield from (w for w in result["warnings"] if "prior V13 flag retained" in w)  # a verdict kept, not re-checked
+        yield from (f"{uid}: not yet cross-checked (V13)" for uid in result.get("pending") or ())
+    else:  # selftest: prior flags with no report at all
+        yield from (f"{u.get('unit_id')}: prior V13 flag retained pending a current matching result" for u in paper.units
+                    if any(f.get("code") == "V13" for f in u.get("flags") or ()))
 
 
 @check("EV-15", "paper")
@@ -230,7 +248,9 @@ def results_state_direction_and_species(paper):
             ("species", [u for u in results if not (u.get("model") or {}).get("species")], "max_empty_species_share")):
         share, allowed = len(empty) / len(results) if results else 0, standard.param("EV-17", limit)
         if share > allowed:
-            yield f"{len(empty)} of {len(results)} result units have no {label} ({share:.0%}, limit {allowed:.0%})"
+            hint = f"; state it, or {standard.param('EV-17', 'species_not_applicable')!r} for a paper not done on organisms" \
+                if label == "species" else ""
+            yield f"{len(empty)} of {len(results)} result units have no {label} ({share:.0%}, limit {allowed:.0%}){hint}"
 
 
 @check("EV-18", "paper")
@@ -251,6 +271,7 @@ def statement_adds_no_content(paper, groups=None):
     synonym of them (config/synonyms.yaml), or be an author of a cited reference. Cannot see added plain words
     (a mechanism phrase in lower case): only numbers and named things."""
     groups = groups if groups is not None else evidence.synonym_groups()
+    aliases = evidence._canonical_terms(None, getattr(paper, "registry", None) or _registry())["_groups"]  # as the validator
     abbreviations = paper.structure.get("abbreviations") or []
     refs = {r["ref_id"]: r for r in paper.references}
     sections = {str(s.get("section")).replace("_", " ") for s in paper.sentences}
@@ -266,7 +287,7 @@ def statement_adds_no_content(paper, groups=None):
         missing, _ = evidence._missing_numbers(numbers(evidence.REF_ID.sub(" ", MENTION.sub(" ", statement))) - years, numbers(source))
         for n in sorted(missing):
             yield f"{unit['unit_id']}: number {n} is not in the cited sentences"
-        for word in evidence.added_entities(statement, rows, refs, cited_ids, sections, groups, abbreviations):
+        for word in evidence.added_entities(statement, rows, refs, cited_ids, sections, groups, abbreviations, aliases):
             yield f"{unit['unit_id']}: {word!r} is not in the cited sentences"
 
 
@@ -349,10 +370,12 @@ def probe_one_hedge_vocabulary(root=None):
         except (SyntaxError, ValueError) as err:
             yield f"{path.relative_to(root).as_posix()}: cannot be parsed ({err})"
             continue
+        docs = {id(n.body[0].value) for n in ast.walk(tree) if isinstance(n, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                and n.body and isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant)}  # a docstring is prose
         for node in ast.walk(tree):
             if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
                 items = [c.value for c in node.elts if isinstance(c, ast.Constant) and isinstance(c.value, str)]
-            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "|" in node.value:
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str) and "|" in node.value and id(node) not in docs:
                 items = node.value.split("|")  # a regex alternation
             else:
                 continue

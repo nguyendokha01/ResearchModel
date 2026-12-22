@@ -60,6 +60,7 @@ def load():
     cfg["synonyms"] = _read_yaml("synonyms.yaml") or []
     cfg["word_variants"] = _read_yaml("word_variants.yaml") or []   # query side only: the concept registry does not read it
     cfg["concept_parents"] = _read_yaml("concept_parents.yaml") or {}
+    cfg["registry_folds"] = _read_yaml("registry_folds.yaml") or {}   # spellings the registry joins while ND-03 fold_variants is on
     return cfg
 
 

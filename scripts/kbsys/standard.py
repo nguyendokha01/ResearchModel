@@ -16,7 +16,8 @@ import yaml
 ROOT = Path(__file__).resolve().parents[2]
 YAML = ROOT / "config" / "standard.yaml"
 DOC_EN, DOC_VI = ROOT / "docs" / "STANDARD.md", ROOT / "docs" / "STANDARD_vi.md"
-FIELDS = ("id", "stage", "rule", "vi", "pass", "fail", "level", "enforced_by", "audit")
+FIELDS = ("id", "stage", "rule", "vi", "pass", "fail", "level", "severity", "enforced_by", "audit")
+SEVERITIES = ("meaning", "form")  # v1.11: every clause is one of them (top-level `severity` defines both)
 NOT_YET = "G3"
 STATUS_VI = {"draft": "bản nháp, chờ duyệt", "frozen": "đã đóng băng"}
 GENERATED = "<!-- GENERATED from config/standard.yaml by `python scripts/kb.py standard --write-docs`. Do not edit by hand. -->"
@@ -31,6 +32,8 @@ def load(path=YAML):
     if not isinstance(data, dict):
         raise ValueError("top level must be a mapping")
     bad = [f"top level: missing {k}" for k in ("version", "status", "stages", "clauses") if not data.get(k)]
+    bad += [f"top level: severity.{s} needs en and vi" for s in SEVERITIES
+            if not all(((data.get("severity") or {}).get(s) or {}).get(k) for k in ("en", "vi"))]
     stages, seen = data.get("stages") or {}, set()
     for c in data.get("clauses") or []:
         if not isinstance(c, dict):
@@ -44,6 +47,8 @@ def load(path=YAML):
             bad.append(f"{cid}: id must be <stage>-<nn> with a listed stage")
         if c.get("level") not in ("fail", "warn"):
             bad.append(f"{cid}: level must be fail or warn")
+        if c.get("severity") is not None and c["severity"] not in SEVERITIES:
+            bad.append(f"{cid}: severity must be meaning or form")
         if cid in seen:
             bad.append(f"{cid}: duplicate id")
         seen.add(cid)
@@ -58,6 +63,19 @@ def load(path=YAML):
 @functools.lru_cache(maxsize=1)
 def _params():
     return {c["id"]: c.get("params") or {} for c in load()["clauses"]}
+
+
+@functools.lru_cache(maxsize=1)
+def clauses():
+    """{clause id: clause} of config/standard.yaml (read once per process)."""
+    return {c["id"]: c for c in load()["clauses"]}
+
+
+def blocks(clause_id):
+    """v1.11: a failure of the clause on a NEW item (a split or a submit) blocks only for a meaning clause of level fail;
+    a form clause is only counted, a warn-level meaning clause gets a flag next to the item instead."""
+    c = clauses()[clause_id]
+    return c["severity"] == "meaning" and c["level"] == "fail"
 
 
 def param(clause_id, key):
@@ -106,14 +124,15 @@ def render_en(data):
     total = [sum(v[i] for v in n.values()) for i in range(3)]
     out = [GENERATED, "", f"# Analysis Standard v{data['version']} ({data['status']})", "",
            "One source of rules for every AI and every program of this project. Each clause has a measurable PASS and FAIL "
-           "condition. `fail` clauses block, `warn` clauses are reported. `enforced_by` names the function that implements the clause (it may check only part of the PASS/FAIL condition until G3); `G3` means no code checks it yet.",
-           "", "| Stage | Name | Clauses | Blocking (fail) | Enforced by code |", "|---|---|---|---|---|"]
+           "condition. Level `fail`: the check's verdict is certain; `warn`: the check guesses. `enforced_by` names the function that implements the clause (it may check only part of the PASS/FAIL condition until G3); `G3` means no code checks it yet.",
+           "", f"- `meaning`: {data['severity']['meaning']['en']}", f"- `form`: {data['severity']['form']['en']}",
+           "", "| Stage | Name | Clauses | Level fail | Enforced by code |", "|---|---|---|---|---|"]
     out += [f"| {s} | {name['en']} | {a} | {b} | {c} |" for s, name, a, b, c in rows]
     out += [f"| **Total** | | **{total[0]}** | **{total[1]}** | **{total[2]}** |", ""]
     for s, name in data["stages"].items():
         out += [f"## {s}: {name['en']}", ""]
         for c in (c for c in data["clauses"] if c["stage"] == s):
-            out += [f"### {c['id']} ({c['level']}) enforced by `{c['enforced_by']}`", "", c["rule"], "",
+            out += [f"### {c['id']} ({c['level']}, {c['severity']}) enforced by `{c['enforced_by']}`", "", c["rule"], "",
                     f"- PASS: {c['pass']}", f"- FAIL: {c['fail']}", f"- Audit: {', '.join(map(str, c['audit']))}"]
             if c.get("params"):
                 out.append(f"- Params: `{yaml.safe_dump(c['params'], default_flow_style=True, allow_unicode=True, width=10**6).strip()}`")
@@ -126,17 +145,18 @@ def render_vi(data):
     total = [sum(v[i] for v in n.values()) for i in range(3)]
     out = [GENERATED, "", f"# Quy chuẩn phân tích v{data['version']} ({STATUS_VI.get(data['status'], data['status'])}) - bản tiếng Việt", "",
            "Đây là bản tóm tắt cho nhà nghiên cứu duyệt. Mỗi điều khoản là một luật mà mọi AI và mọi chương trình trong dự án "
-           "phải theo. **Chặn** = vi phạm thì bị từ chối; **Cảnh báo** = chỉ báo cáo. **Đã có code kiểm** = đã có hàm thực hiện luật này, có thể mới kiểm một phần; "
+           "phải theo. **Mức fail** = bộ kiểm kết luận chắc; **mức warn** = bộ kiểm đoán, có thể sai. **Đã có code kiểm** = đã có hàm thực hiện luật này, có thể mới kiểm một phần; "
            "**chưa có code kiểm** = luật đã ghi nhưng chưa có hàm kiểm tự động. Giai đoạn G3 sẽ đo đầy đủ từng điều khoản. Điều kiện đạt/không đạt đo được nằm trong bản tiếng Anh "
-           "(`docs/STANDARD.md`).", "", "| Bước | Tên | Số điều khoản | Chặn | Đã có code kiểm |", "|---|---|---|---|---|"]
+           "(`docs/STANDARD.md`).", "", f"- **Ý**: {data['severity']['meaning']['vi']}",
+           f"- **H**: {data['severity']['form']['vi']}", "", "| Bước | Tên | Số điều khoản | Mức fail | Đã có code kiểm |", "|---|---|---|---|---|"]
     out += [f"| {s} | {name['vi']} | {a} | {b} | {c} |" for s, name, a, b, c in rows]
     out += [f"| **Tổng** | | **{total[0]}** | **{total[1]}** | **{total[2]}** |", ""]
     for s, name in data["stages"].items():
         out += [f"## {s}: {name['vi']}", ""]
         for c in (c for c in data["clauses"] if c["stage"] == s):
-            level = "Chặn" if c["level"] == "fail" else "Cảnh báo"
+            level = "mức " + c["level"]
             code = "chưa có code kiểm" if c["enforced_by"] == NOT_YET else "đã có code kiểm"
-            out.append(f"- **{c['id']}** ({level}, {code}): {c['vi']}")
+            out.append(f"- **{c['id']}** ({level}, {'Ý' if c['severity'] == 'meaning' else 'H'}, {code}): {c['vi']}")
         out.append("")
     out += (["## Các quyết định đã chốt (Open decisions)", "", "Bạn đã duyệt các giá trị đề xuất dưới đây.", ""]
             if data["status"] == "frozen" else

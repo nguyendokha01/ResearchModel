@@ -212,16 +212,93 @@ class RetrievalRankingTests(unittest.TestCase):
                 self.assertNotIn("not_found_message", result)
         self.assertFalse(self.search("")["not_found"])   # nothing to look for is not "not found"
 
+    def test_rt05_a_specific_term_found_only_apart_from_the_other_terms_is_not_found(self):
+        # CT.d: 3 of 4 groups by the old measure, but the item
+        # holding the part's most specific term covers 1 of 4
+        for pid in ("pa", "pc"):
+            self._paper(pid, [("results", f"Alphaterm and betaterm and gammaterm were measured in {pid}.")])
+        self._paper("pb", [("results", "Rareterm was described in another tissue.")])
+        result = self.search("rareterm alphaterm betaterm gammaterm")
+        self.assertTrue(result["hits"])   # the hits stay
+        self.assertEqual((result["best_groups_matched"], result["specific_term"], result["specific_groups_matched"]),
+                         (3, "rareterm", 1))
+        self.assertTrue(result["not_found"])
+        self.assertIn("«rareterm»", result["not_found_message"])
+        self._paper("pd", [("results", "Rareterm with alphaterm and betaterm was higher.")])
+        self.assertFalse(self.search("rareterm alphaterm betaterm gammaterm")["not_found"])   # 3 of 4 together: found
+
     def test_rt05_the_written_answer_says_not_found_in_the_current_vault(self):
         self._paper("pa", [("results", "Alphaterm was higher in group A.")])
         cfg = config.load()
         bad = answer.answer(self.con, cfg, "zetaterm etaterm thetaterm alphaterm", use_ai=False, vault="one", queries=["zetaterm etaterm thetaterm alphaterm"])
         self.assertTrue(bad["not_found"] and bad["items"])
-        self.assertIn(bad["not_found_message"], bad["answer"]["missing"])
-        self.assertIn(bad["not_found_message"], bad["markdown"])
+        line = f"«zetaterm etaterm thetaterm alphaterm»: {bad['not_found_message']}"   # Part 4 names the part (CT.d)
+        self.assertEqual([m for m in bad["answer"]["missing"] if "«" in m], [line])
+        self.assertIn(line, bad["markdown"])
         good = answer.answer(self.con, cfg, "alphaterm", use_ai=False, vault="one", queries=["alphaterm"])
         self.assertFalse(good["not_found"])
         self.assertEqual(good["answer"]["missing"], [answer.SCOPE_NOTE])
+
+    def test_rt05_ai_paraphrases_are_no_parts_so_one_missed_paraphrase_adds_no_part4_line(self):   # review-fix CT.d
+        self._paper("pa", [("results", "Alphaterm was higher in group A.")])
+        cfg = config.load()
+        good = answer.answer(self.con, cfg, "alphaterm", use_ai=False, vault="one", queries=["alphaterm"])
+        run = {"mode": "and", "total": 1, "groups": 1, "best_groups_matched": 1, "not_found": False, "not_found_message": None}
+        missed = dict(run, not_found=True, not_found_message="miss")
+        runs = [dict(run, query="alphaterm"), dict(missed, query="zetaterm paraphrase")]
+        out = answer.answer(self.con, cfg, "alphaterm", use_ai=False, vault="one", snapshot=(good["items"], runs))
+        self.assertEqual(out["answer"]["missing"], [answer.SCOPE_NOTE])
+        out = answer.answer(self.con, cfg, "alphaterm", use_ai=False, vault="one", queries=["alphaterm", "zetaterm paraphrase"],
+                            snapshot=(good["items"], runs))   # a part the caller gave still gets its line
+        self.assertEqual([m for m in out["answer"]["missing"] if "«" in m], ["«zetaterm paraphrase»: miss"])
+
+    def test_rt05_each_part_not_found_gets_its_own_part4_line_and_the_question_keeps_its_hits(self):   # CT.d
+        self._paper("pa", [("results", "Alphaterm and betaterm were higher in group A.")])
+        cfg = config.load()
+        out = answer.answer(self.con, cfg, "Is alphaterm higher, and what about zetaterm?", use_ai=False, vault="one",
+                            queries=["alphaterm betaterm", "zetaterm etaterm"])
+        self.assertFalse(out["not_found"])   # one part has its item: the question is not "not found"
+        self.assertTrue(out["items"])
+        lines = [m for m in out["answer"]["missing"] if "«" in m]
+        self.assertEqual(len(lines), 1)
+        self.assertTrue(lines[0].startswith("«zetaterm etaterm»: Không tìm thấy trong vault hiện tại"))
+        prepared = agent_tasks.answer_prompt(self.con, cfg, "Is alphaterm higher, and what about zetaterm?",
+                                             ["alphaterm betaterm", "zetaterm etaterm"], "evidence4", "one", "fast", "test")
+        reply = {"short_answer": [{"group": "Alphaterm", "text": "Alphaterm cao hơn ở nhóm A [#1].", "evidence": [1]}],
+                 "confidence": "kho chỉ gợi ý", "missing": []}
+        checked = agent_tasks.answer_check(self.con, cfg, "Is alphaterm higher, and what about zetaterm?",
+                                           ["alphaterm betaterm", "zetaterm etaterm"], reply, "evidence4", "one", "fast", "test",
+                                           items_digest=prepared["items_digest"])
+        self.assertIn(lines[0], checked["answer"]["missing"])   # the BS answer shows it in Part 4 ...
+        self.assertIn("## Chưa thấy trong kho\n- " + lines[0], checked["markdown"])   # ... under its heading
+
+    def test_rt05_the_ask_route_judges_the_given_parts_not_the_question_run_that_rides_along(self):
+        self._paper("pa", [("results", "Alphaterm and betaterm were higher in group A.")])
+        out = answer.answer(self.con, config.load(), "Is alphaterm higher?", use_ai=False, vault="one", queries=["zetaterm etaterm"])
+        self.assertTrue(out["not_found"])   # the one given part misses; the question run's own hit does not hide it
+
+    def test_rt05_neural_prepare_gives_each_part_its_signal_and_the_check_names_the_part_not_found(self):   # CT.d, NW-09
+        from kbsys import neural
+        self._paper("pa", [("results", "Alphaterm and betaterm were higher in group A.")])
+        (config.vault_dir("one") / "Papers").mkdir()
+        neural.refresh("one", force=True)
+        cfg, question, parts = config.load(), "Is alphaterm higher, and what about zetaterm?", ["alphaterm betaterm", "zetaterm etaterm"]
+        plain = neural.prepare(self.con, cfg, "one", question)
+        self.assertFalse({"parts", "not_found"} & set(plain))   # no parts given: no signal, the payload is as before
+        out = neural.prepare(self.con, cfg, "one", question, queries=parts)
+        self.assertEqual([(p["query"], p["not_found"]) for p in out["parts"]], [(parts[0], False), (parts[1], True)])
+        self.assertFalse(out["not_found"])
+        self.assertTrue(out["items"])   # the items stay
+        self.assertTrue(neural.prepare(self.con, cfg, "one", "What about zetaterm?", queries=parts[1:])["not_found"])
+        line = answer.not_found_lines(out["parts"])[0]
+        self.assertTrue(line.startswith("«zetaterm etaterm»: Không tìm thấy trong vault hiện tại"))
+        reply = {"short_answer": [{"group": "Alphaterm", "text": "Alphaterm cao hơn ở nhóm A [#1].", "evidence": [1]}],
+                 "confidence": "kho chỉ gợi ý", "missing": []}
+        self.assertIn(line, neural.check(self.con, out["ticket"], reply)["missing"])
+        first = neural.prepare(self.con, cfg, "one", question, session="new", queries=parts)
+        self.assertIn(line, neural.check(self.con, first["session"], reply)["missing"])
+        neural.prepare(self.con, cfg, "one", "zetaterm again", session=first["session"], queries=["alphaterm zetaterm betaterm"])
+        self.assertIn(line, neural.check(self.con, first["session"], reply)["missing"])   # a part of an earlier round stays
 
     def _asked(self, **kw):
         patcher = mock.patch.object(answer, "ANSWER_CACHE", self.root / "answers")

@@ -1,0 +1,13 @@
+# Spellings the concept registry joins into one node, only while ND-03 `fold_variants` (config/standard.yaml) is true.
+# `kb.py link-concepts --dry-run` lists what it would merge. A spelling joins its plain form only when the plain form is itself
+# a registry term; the merge key (concepts._key) is not changed, so "Students t test" and "Student's t-test" stay one node.
+# Not read by the query side (that is word_variants.yaml) and not a synonym group (those are synonyms.yaml).
+# Added 2026-12-15 (researcher "Đồng ý cả 5", CT step 3, proposal 2).
+possessive_suffixes: ["'s", "’s", "ʼs"]   # Tukey's post-hoc test = Tukey post-hoc test
+words:                                    # each spelling on the right is read as the word on the left: χ² test = chi square test
+  chi square: ["chi-square", "chi-squared", "chi^2", "chi2", "χ²", "χ2", "χ^2", "χ-square", "χ-squared", "χ square", "χ squared"]
+
+# Synonym groups the registry joins only while ND-02 `paper_aliases` is true (same shape as synonyms.yaml). Researcher 2026-12-15
+# (CT step 3, proposal 5): no paper defines GSH-Px; GPx1/GPx4... stay separate nodes (isoforms, children, not synonyms).
+paper_alias_groups:
+  - [GSH-Px, GPx, glutathione peroxidase]

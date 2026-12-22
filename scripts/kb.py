@@ -246,7 +246,7 @@ def cmd_submit_analysis(args, cfg, con):
         sys.exit(f"{path} is not valid JSON ({error}); nothing was stored. Fix the file and submit again.")
     if args.dry_run:  # the same checks in ~30 s, nothing stored: fix everything, then submit once
         try:
-            result, accepted, rejected = evidence.validate(con, args.paper_id, submission)
+            result, accepted, rejected = evidence.validate(con, args.paper_id, submission, gate=True)
         except (FileNotFoundError, ValueError) as error:
             sys.exit(str(error))
         con.rollback()
@@ -433,7 +433,7 @@ def cmd_quality_check(args, cfg, con):
     ids = [args.paper_id] if args.paper_id else [r[0] for r in con.execute('SELECT paper_id FROM papers ORDER BY paper_id')]
     failed = 0
     for pid in ids:
-        result = quality.inspect(pid)
+        result = quality.inspect(pid, con=con)
         db.write_json(db.paper_dir(pid) / 'analysis_quality.json', result)
         _out_json(result)
         failed += not result['ready_for_analysis']
@@ -664,6 +664,9 @@ def cmd_vault_migrate(args, cfg, con):
 
 
 def cmd_link_concepts(args, cfg, con):
+    if args.dry_run:  # CT.c: what the registry rules would change; nothing is written
+        _out_json(concepts.dry_run(con))
+        return
     result = concepts.rebuild_links(con, args.vault)
     _out_json(result)
     vaults = [args.vault] if args.vault else sorted(r[0] for r in con.execute("SELECT DISTINCT vault FROM paper_vaults"))
@@ -1183,6 +1186,8 @@ def main():
 
     p = sub.add_parser("link-concepts", help="rebuild the code-derived concept registry and paper links")
     p.add_argument("--vault", help="only rebuild links for papers in this vault")
+    p.add_argument("--dry-run", action="store_true",
+                   help="write nothing: list the nodes the CT registry rules (ND-02 paper_aliases, ND-03 fold_variants, ND-04 drop_reagent_fragments) would merge, drop or change")
     p.set_defaults(func=cmd_link_concepts)
 
     p = sub.add_parser("concept-notes", help="refresh evidence-grounded four-part Concept Notes")
@@ -1316,6 +1321,7 @@ def main():
                     'media-status', 'structured-status', 'export-analysis', 'export-docx', 'image-audit',
                     'reextract' if args.command == 'reextract' and args.dry_run else '__never__',
                     'gaps' if args.command == 'gaps' and args.dry_run else '__never__',
+                    'link-concepts' if args.command == 'link-concepts' and args.dry_run else '__never__',
                     'store-lf' if args.command == 'store-lf' and not args.apply else '__never__',
                     'retire-machine-files' if args.command == 'retire-machine-files' and not args.apply else '__never__',
                     'node-decision' if args.command == 'node-decision' and args.action in ('check', 'preview') else '__never__',

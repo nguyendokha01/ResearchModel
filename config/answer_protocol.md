@@ -38,7 +38,9 @@ like a primary result (rule 4). Varying the wording of hedges is fine; dropping 
 
 ## 2. One answer layout (AN-21)
 **Read before you speak.**
-- Find what in the library matches the question (`ask_prepare` / `neural_prepare`, or the items in the pack).
+- Find what in the library matches the question (`ask_prepare` / `neural_prepare`, or the items in the pack). Give one
+  English search per part of the question in `queries` (both tools): a part whose search finds its most specific term only
+  apart from the rest is flagged not found (RT-05), and code writes it in Part 4 as «query»: không tìm thấy trong vault hiện tại.
 - A topic of several questions is one research session (`neural_prepare(session='new')`, then its id every round);
   each round reports `coverage` and `stop_reason`, and missing WH slots go to `missing` (Part 4) as missing in the
   current vault, never filled from memory (NW-10, NW-11). When a session stops at `max_rounds`, open a new session and note the link in the notebook (§3).
@@ -56,15 +58,18 @@ like a primary result (rule 4). Varying the wording of hedges is fine; dropping 
    true}` (no item, no number the question does not have, no result or direction word). A key point or gap is a row with
    `"key": true` (code prints it as a bold ➢ line). Then one label of AN-21 `params.confidence_labels` ("kho cho thấy khá rõ" /
    "kho chỉ gợi ý" / "chưa thấy trong kho"), shown as "Độ chắc (AI tự đánh giá): ...", and a one-line
-   `confidence_why` (checked as a reasoning sentence on the items the short answer cites; no count of your own; when the
-   short answer cites no item, it may only say what was not found, like a not-found row).
+   `confidence_why` (checked as a reasoning sentence on the items it names with [#n], else on all the items the short
+   answer cites taken together; no count of your own; when the short answer cites no item, it may only say what was not
+   found, like a not-found row). A `group` title names the part of the question: no result, direction or number the
+   question does not have (put those in its bullets with [#n]).
 2. **Phân tích**: per bullet (`bullet` = its number in `short_answer`, from 1) rows with `role` `method` (Bài làm gì:
    design, measure, result with numbers: cited), `evaluation` (Đánh giá: strengths, weaknesses: inferred with a basis) and
    `comparison` (So với bài khác: same or different: cited; why: inferred, said as such).
 3. **Brainstorm (AI, không phải bằng chứng)**: rows with `role` `link` (Nối ý), `opinion` (Ý kiến AI), `watch` (Hướng cần
    để ý), `design` (Thiết kế đáng thử), `limit` (Hạn chế); each rests on items read (`basis: [n]`) or `["ai_knowledge"]`;
    code prints the label. Never `evidence`.
-4. **Chưa thấy trong kho**: `missing` (short list); code adds the merged uncertainty line and the scope note.
+4. **Chưa thấy trong kho**: `missing` (short list of what was not found or is uncertain: no [#n], no result or direction
+   word); code adds the parts not found (RT-05), the merged uncertainty line and the scope note.
 5. **Hỏi tiếp**: 1-3 plain next questions you type after the check's `markdown`.
 
 **How to write it.** Send this JSON (role names: AN-21 `params.bs_roles`; no other keys):
@@ -81,6 +86,7 @@ like a primary result (rule 4). Varying the wording of hedges is fine; dropping 
 A row with `evidence` is checked as a Part 2 sentence, a row with `basis` as a Part 3 sentence (AN-15, NW-10 and warning
 A12 unchanged). The check refuses a label or role outside the lists, a brainstorm row with `evidence`, a not-found row that
 cites an item, an analysis `bullet` that is no short-answer row, an empty short-answer row, a `[#n]` in a `group` title, a
+`group` title or `missing` line that states a finding (or a `missing` line with `[#n]`), a
 `confidence_why` without `confidence`, and long-form fields mixed in
 (fix and resubmit); it warns A13 on a frequency word. Submit to `ask_check` / `neural_check`: its `markdown` is the chat text
 (headings Trả lời ngắn → Phân tích → Brainstorm (AI, không phải bằng chứng) → Chưa thấy trong kho; checked rows, `[#n]`

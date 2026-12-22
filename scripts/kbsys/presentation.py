@@ -4,6 +4,8 @@ import contextvars
 import functools
 import re
 
+from . import config
+
 COLORS = {"chemical": "#D97706", "chemical_class": "#6366F1", "biological_entity": "#9333EA",
           "method": "#0891B2", "concept": "#16A34A", "topic": "#475569",
           "species": "#A0522D", "cell_type": "#0D9488", "paper": "#4A90E2", "molecule": "#64748B", "unknown": "#475569"}
@@ -29,17 +31,14 @@ GRAPH_TYPES = {
     "concept": "concept", "topic": "moc",  # topic notes are the MOC hubs in _Maps/ (D3.44)
 }
 
-# Species words inside these reagent/antibody names are materials, not the
-# organism model.  Keep this list deliberately small and explicit: a normal
-# phrase such as ``bovine embryos`` must remain a species link.
-SPECIES_REAGENT_PHRASES = (
-    "fetal bovine serum", "foetal bovine serum", "fetus bovine serum", "bovine serum albumin", "human serum albumin",
-    "human chorionic gonadotropin", "human recombinant", "goat anti",
-    "rabbit anti", "mouse anti", "donkey anti", "horse serum",
-    "fbs", "bsa", "hsa", "hcg",
-)
+# Species words inside these reagent/antibody names are materials, not the organism model: the one shared list is
+# `reagent_phrases` of config/generic_terms.yaml (ND-04, EV-17), read once at import.
+SPECIES_REAGENT_PHRASES = tuple(str(p).casefold() for p in config._read_yaml("generic_terms.yaml").get("reagent_phrases") or ())
+if not SPECIES_REAGENT_PHRASES:
+    raise RuntimeError("config/generic_terms.yaml has no `reagent_phrases` list (ND-04, EV-17): species detection needs it")
+# the optional `-word` keeps the host of "goat anti-mouse" whole, so no "-mouse" is left for the species patterns to read
 _SPECIES_REAGENT_RE = re.compile(
-    r"(?<!\w)(?:" + "|".join(re.escape(value) for value in SPECIES_REAGENT_PHRASES) + r")(?!\w)", re.I)
+    r"(?<!\w)(?:" + "|".join(re.escape(value) for value in SPECIES_REAGENT_PHRASES) + r")(?:-\w+)?(?!\w)", re.I)
 
 
 def graph_type_for_kind(kind):
@@ -50,6 +49,14 @@ def graph_type_for_kind(kind):
 def species_reagent_spans(text):
     """Return spans where an organism word names a reagent or antibody host."""
     return [(match.start(), match.end()) for match in _SPECIES_REAGENT_RE.finditer(str(text or ""))]
+
+
+def mask_reagents(text):
+    """The text with every reagent phrase blanked (same length, so positions hold): what species detection reads."""
+    text = str(text or "")
+    for start, end in species_reagent_spans(text):
+        text = text[:start] + " " * (end - start) + text[end:]
+    return text
 
 @functools.lru_cache(maxsize=None)
 def _term_regex(name):

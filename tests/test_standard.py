@@ -11,7 +11,7 @@ from kbsys import standard
 class StandardTests(unittest.TestCase):
     def test_yaml_is_valid_and_every_enforced_by_exists(self):
         data = standard.load()
-        self.assertEqual(data["version"], "1.10")
+        self.assertEqual(data["version"], "1.11")
         self.assertEqual(standard.unresolved(data), [])
 
     def test_docs_are_generated_not_hand_edited(self):
@@ -34,6 +34,29 @@ class StandardTests(unittest.TestCase):
         self.assertIn("level must be fail or warn", text)
         self.assertIn("duplicate id", text)
         self.assertIn("unknown clause NOPE-01", text)
+
+    def test_every_checking_clause_needs_a_severity(self):
+        # CT v1.11: meaning or form on every clause; a clause without it (or with another value) is refused
+        data = yaml.safe_load(standard.YAML.read_text(encoding="utf-8"))
+        data["clauses"][0].pop("severity")
+        data["clauses"][1]["severity"] = "cosmetic"
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "bad.yaml"
+            path.write_text(yaml.safe_dump(data, allow_unicode=True), encoding="utf-8")
+            with self.assertRaises(ValueError) as err:
+                standard.load(path)
+        self.assertIn(f"{data['clauses'][0]['id']}: missing severity", str(err.exception))
+        self.assertIn(f"{data['clauses'][1]['id']}: severity must be meaning or form", str(err.exception))
+
+    def test_v111_labels_and_who_blocks(self):
+        # researcher 2026-12-15: CT.1 labels with one change, CH-08 is form (only counted)
+        form = {cid for cid, c in standard.clauses().items() if c["severity"] == "form"}
+        self.assertEqual(len(form), 22)
+        self.assertIn("CH-08", form)
+        self.assertEqual(len(standard.clauses()) - len(form), 143)
+        self.assertTrue(standard.blocks("CH-07"))       # meaning, level fail
+        self.assertFalse(standard.blocks("CH-08"))      # form
+        self.assertFalse(standard.blocks("EV-05"))      # meaning, level warn: a flag, never a block
 
     def test_unknown_enforced_by_is_reported(self):
         data = standard.load()

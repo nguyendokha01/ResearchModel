@@ -1928,7 +1928,7 @@ def _add_round(state, out, question, speed, hops, offset, opened=True):
     state['rounds'].append({'round': out['round'], 'question': question, 'speed': speed, 'hops': hops, 'offset': offset,
                             'next_offset': offset + len(numbers), 'new_items': out['new_items'],
                             'item_numbers': numbers, 'fingerprint': _round_sha(state, numbers),
-                            'coverage': out['coverage'], 'stop_reason': out['stop_reason'],
+                            'coverage': out['coverage'], 'stop_reason': out['stop_reason'], 'parts': out.get('parts') or [],
                             'prompt_tokens': out['prompt_tokens']})
     if opened:
         state['opened'] = sorted(set(state['opened']) | set(numbers))
@@ -2049,7 +2049,7 @@ def _session_coverage(state, union, slots, fills, new_items, prompt_tokens):
 _HARD_STOPS = ('max_rounds', 'token_budget')
 
 
-def prepare(con, cfg, vault, question, hops=0, speed='fast', offset=None, session=None, index=False):
+def prepare(con, cfg, vault, question, hops=0, speed='fast', offset=None, session=None, index=False, queries=None):
     """Use lexical/semantic search as the evidence floor and graph as context (NW-01..03, NW-08).
 
     Items are ranked by relevance; one page is the next items from `offset` that fit the token budget and the payload
@@ -2058,7 +2058,10 @@ def prepare(con, cfg, vault, question, hops=0, speed='fast', offset=None, sessio
     session the same question continues where it stopped, a new question starts at 0, an explicit `offset` wins, and
     every item keeps one session-wide number `n`.
     `index` (NW-11, session only): the round is made and saved as ever, but the client gets one-line entries instead of
-    the items (`_index_view`); it fetches the full text by number (open_session) before it cites an item in Part 2."""
+    the items (`_index_view`); it fetches the full text by number (open_session) before it cites an item in Part 2.
+    `queries` (RT-05, CT.d): English searches, one per part of the question (as ask_prepare's); each gets its own not-found
+    signal in `parts` (answer.part_run), `not_found` when every part has it (both keys only when queries are given);
+    neural_check names each such part in Part 4. The items still come from the question alone."""
     speed = 'deep' if speed == 'deep' else 'fast'
     if index and session is None:
         raise ValueError("index needs a research session (session='new')")
@@ -2085,6 +2088,10 @@ def prepare(con, cfg, vault, question, hops=0, speed='fast', offset=None, sessio
     # below even when the graph has a strong result, so graph context cannot hide a
     # better lexical/semantic hit.
     google = find.search(con, cfg, question, vault=vault, limit=30, depth=speed)
+    if queries is not None and not isinstance(queries, list):
+        raise ValueError('queries is a list of English searches, one per part of the question')
+    parts = [answer.part_run(q, find.search(con, cfg, q, vault=vault, limit=30, depth=speed))
+             for q in dict.fromkeys(str(q).strip() for q in queries or () if str(q).strip())]
     needs_translation = bool(google.get('needs_translation'))
     english_query = result.get('expanded_query') or ''
 
@@ -2252,6 +2259,8 @@ def prepare(con, cfg, vault, question, hops=0, speed='fast', offset=None, sessio
                'prompt': build_prompt(count)}
         if decisions:   # only when there are some: the payload of a question without a decision is unchanged
             out['decisions'] = decisions
+        if parts:   # RT-05, only when queries were given: the payload of a question without parts is unchanged
+            out.update(parts=parts, not_found=all(p['not_found'] for p in parts))
         if state:
             fresh, tokens = [i for i in items if i['n'] > len(state['union'])], est_tokens(len(out['prompt'].encode()))
             out.update(session=state['session'], round=len(state['rounds']) + 1, new_items=[i['n'] for i in fresh],
@@ -2423,6 +2432,10 @@ def check(con, ticket, reply):
         parts['missing'] = list(dict.fromkeys(parts['missing'] + [
             f"WH '{slot}': chưa có mục nào của phiên được code gắn cho câu hỏi này (ước lượng bằng code, NW-10)."
             for slot, numbers in coverage.items() if numbers == 'missing']))
+    # RT-05 (CT.d): Part 4 names, by code, every question part whose search says not found (in a session: its latest search)
+    runs = [p for row in prepared.get('rounds') or [] for p in row.get('parts') or []] if session else prepared.get('parts') or []
+    latest = {unicodedata.normalize('NFC', p['query']).casefold(): p for p in runs}
+    parts['missing'] = list(dict.fromkeys(parts['missing'] + answer.not_found_lines(latest.values())))
     checked = {'vault': vault, **parts}
     checked['markdown'] = answer.render_markdown(checked, items)
     workflow.atomic_json(checked_path, checked)
